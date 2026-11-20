@@ -1,20 +1,20 @@
 # P1: local email-driven academic repository
 
-This independent Laravel/PostgreSQL application now processes bounded JSON email
+This independent PHP service/PostgreSQL application now processes bounded JSON email
 fixtures into authorized Subject commands, an idempotent ledger, and a durable
 local reply outbox. It is a **first vertical slice**, not a complete P1 or an
-institutional deployment. No real email is sent.
+institutional deployment. Local delivery is the default; SMTP is optional.
 
 See [EMAIL_COMMANDS.md](EMAIL_COMMANDS.md) for the exact command/CU inventory,
 fixture format, trust model, and local end-to-end walkthrough.
 
 CU5 includes signed-local editorial transitions, file metadata operations, and a
-single-attachment local fixture upload with tracked compensation. CU7 records a
-published primary file reference in the database outbox without copying bytes.
-CU1 includes signed-local account activation/deactivation. Real RFC822/MIME,
-IMAP identity verification, and SMTP attachment delivery remain pending. User
-accounts/signing keys are provisioned out-of-band; command enrollment does not
-verify ownership of the mailbox. See the CU-by-CU status table in
+single-attachment fixture upload into the existing private-storage volume, with
+tracked rollback compensation. CU7 adds a published primary-file reference to
+the outbox; SMTP re-checks publication and active-primary state before reading
+private bytes. Production mailbox verification and SMTP delivery remain pending.
+User accounts/signing keys are provisioned out-of-band; command enrollment does
+not verify mailbox ownership. See the CU-by-CU status table in
 [EMAIL_COMMANDS.md](EMAIL_COMMANDS.md).
 
 ## Quick start
@@ -34,14 +34,14 @@ Invoke-RestMethod http://127.0.0.1:8082/api/health
 ```
 
 Expected health response: `status: ok`, `service: academic-repository-api`.
-The inherited service identifier is retained for compatibility. `/up` is Laravel's
-framework health endpoint. Neither HTTP probe verifies database readiness; use
+The inherited service identifier is retained for compatibility. `/up` is the
+PHP service health endpoint. Neither HTTP probe verifies database readiness; use
 the guarded migration command and `artisan migrate:status` for that boundary.
 
 ## Java migration status
 
-Laravel remains the CU1–CU8 behavior reference and its Compose service is retained.
-Java now implements a **partial email-ingress slice**: validated JSON envelopes,
+The existing PHP service remains available alongside Java. Java implements a
+**partial email-ingress slice**: validated JSON envelopes,
 origin/loop checks, RFC2047 Subject decoding, public `AYUDA[]`, `BUSCAR[...]`, and
 `DETALLE[...]`, plus local signed `MISPRODUCTOS[]`. The signed-local path uses
 sender-bound HMAC identity, active academic accounts, replay protection, and
@@ -59,16 +59,30 @@ Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8083/email/drain `
   -ContentType application/json -Body '{}'
 ```
 
-This does not constitute CU1–CU8 parity. Java accepts only an empty attachment
-list and does not parse raw RFC822/MIME bodies, implement the remaining private
-commands, or send real email. Signed requests are available only at
+This does not constitute CU1-CU8 parity. Signed-local upload accepts exactly one
+PDF/DOC/DOCX attachment (maximum 5 MiB) and stores it under a generated private
+key in the existing storage volume. CU7 creates an outbox reference only for a
+published active primary file. Signed requests are available only at
 `POST /email/ingest/signed-local` when `APP_ENV` is `local` or `testing`; provision
 `P1_EMAIL_TRUST_KEYS` as a private JSON map of normalized sender addresses to
 independent secrets (at least 32 bytes). It is empty by default. Do not put keys
-in committed files or logs. Keep Laravel and the existing `postgres_data` volume
+in committed files or logs. Keep the existing service and `postgres_data` volume
 until the remaining behavior is implemented and parity is verified. Java uses
 the existing local `.env` credentials and schema; it does not run migrations.
 Do not use `down -v`.
+
+When PostgreSQL is unavailable, Java first attempts normal transactional
+ingestion. If the database connection fails, it encrypts the envelope into the
+bounded `inbound_queue` volume and responds `202 queued`; a background worker
+replays pending records after recovery. The spool is capped at 1,000 records/
+64 MiB and retries with persisted exponential backoff (5 seconds to 1 hour).
+If the spool is full or cannot be written, the endpoint returns `503`. The
+encryption key must be supplied externally as `P1_INBOUND_QUEUE_KEY`: base64
+encoding of 32 random bytes. Never store it in the spool volume or commit it.
+Signed envelopes retain the existing five-minute timestamp limit, so signatures
+that expire while waiting are rejected during replay. Database idempotency
+prevents duplicate command execution when a commit succeeds but its response is
+lost; external email delivery remains at-least-once, not exactly-once.
 
 With Docker Desktop running and the project `.env` already initialized, verify
 the Java build/tests, Compose healthcheck, and database connection:
@@ -119,7 +133,7 @@ administrator or sample password is provisioned.
 | Database | `inf513_proyecto1` by default; credentials generated locally |
 | Network | `inf513-proyecto1_default`; no P2 network attachment |
 | PostgreSQL volume | `inf513-proyecto1_postgres_data` |
-| Laravel storage volume | `inf513-proyecto1_laravel_storage` |
+| PHP service storage volume | `inf513-proyecto1_PHP service_storage` |
 | Dependencies volume | `inf513-proyecto1_vendor_data` |
 | Source | `./backend` bind-mounted at `/var/www/html` for local editing |
 | Runtime | Official `php:8.4-fpm-alpine3.22` base reused from P2's Dockerfile, plus PDO PostgreSQL/SQLite; official cached `postgres:17.6-alpine3.22` |
@@ -162,13 +176,13 @@ docker compose -p inf513-proyecto1 -f compose.yaml --env-file .env exec -T api p
 docker compose -p inf513-proyecto1 -f compose.yaml --env-file .env ps
 ```
 
-Laravel's default channel is `stderr`; server access/startup output also appears
+PHP service's default channel is `stderr`; server access/startup output also appears
 in Compose logs. The synthetic command emits a fixed diagnostic in the exec
 output (exec streams are not retained by `docker compose logs`). No request-body
 or authentication-content logging was added. Avoid recording passwords, tokens,
 mail subjects/bodies, attachments, or real authentication payloads in diagnostics.
-Laravel file logging is available through the inherited `single` channel at
-`storage/logs/laravel.log` if deliberately selected, backed by the P1 storage volume.
+PHP service file logging is available through the inherited `single` channel at
+`storage/logs/PHP service.log` if deliberately selected, backed by the P1 storage volume.
 
 `MAIL_MAILER=log` is wired for initial synthetic smoke use only. Its dedicated
 `mail_preview` channel uses a null handler, so full mail bodies and authentication
@@ -190,12 +204,73 @@ inf513-proyecto1 -f compose.yaml --env-file .env exec -T api php artisan p1:emai
 < examples/email-help.json` for the local demo; inspect and drain only the local
 outbox as shown in [EMAIL_COMMANDS.md](EMAIL_COMMANDS.md).
 
-This is not production mail deployment. Mailbox/IMAP polling, out-of-band verified
-production identity, institutional SMTP delivery, and account login provisioning
-remain pending. A crash after file storage and before DB commit can leave an orphan
-until `p1:email-reconcile-attachments` prunes files older than 24 hours. No external
-email is sent; SMTP must re-check publication/file status and load private bytes
-through the file service before attaching them.
+POP3/POP3S polling is implemented but disabled by default. It requires stable
+server UIDL support, a configured mailbox, and trusted sender HMAC keys. Messages
+are opened read-only and never deleted; a UID is checkpointed only after database
+handling or encrypted-spool persistence. Only valid signed messages are accepted
+from the mailbox, preventing a forged `From` header from becoming an account
+identity. Poll intervals below 10 seconds are rejected. The application has not
+been connected to a real mailbox or SMTP provider; configure TLS and credentials
+before deployment. Account provisioning and production key distribution remain
+operator responsibilities.
+
+## Fresh PostgreSQL initialization
+
+`database/init/001_initial_schema.sql` is the complete fresh-database bootstrap,
+including the application tables, constraints, indexes, metrics trigger, reference
+data, and schema-history rows. It creates no database or login role and contains
+no destructive statements. It must be applied once, by a database owner, to an
+empty target database. It intentionally creates no application user or default
+administrator; provision the first account through the approved operator process.
+Do not run it against an existing or non-empty database.
+
+For a new Docker PostgreSQL data directory, Compose mounts this script into the
+database image's initialization directory. The image runs it only on first
+initialization of an empty data directory; an existing volume is left alone. For
+a new VM database, copy the SQL file to the VM and use the VM's approved secure
+administrative connection method:
+
+```sh
+psql --set=ON_ERROR_STOP=1 --dbname="$PGDATABASE" \
+  --file=database/init/001_initial_schema.sql
+```
+
+Before that command, verify with the database administrator that the target is
+new and empty. Never pass a password as a command-line argument. No VM connection
+was made as part of this change.
+
+## Java configuration and mailbox polling
+
+Java reads optional `java-backend/config.properties` and then applies matching
+environment variables as overrides. Copy
+`java-backend/config.properties.example` to the ignored
+`java-backend/config.properties` for direct local runs; replace all `CHANGE_ME`
+values. In Compose, Java receives its configuration through the project `.env`.
+The existing local `.env` was not read or modified.
+
+Required Java runtime settings are `DB_HOST`, `DB_PORT`, `DB_DATABASE`,
+`DB_USERNAME`, `DB_PASSWORD`, and `P1_INBOUND_QUEUE_KEY`. SMTP requires
+`P1_EMAIL_TRANSPORT=smtp`, `P1_EMAIL_SMTP_HOST`, and `P1_EMAIL_SMTP_FROM`;
+username/password are optional as a pair. POP3 requires `P1_POP_ENABLED=true`,
+`P1_POP_HOST`, `P1_POP_USERNAME`, `P1_POP_PASSWORD`, and a non-empty
+`P1_EMAIL_TRUST_KEYS` JSON map. Configure `P1_POP_PORT`, `P1_POP_SSL`,
+`P1_POP_STARTTLS`, `P1_POP_TIMEOUT_MS`, and
+`P1_POP_POLL_INTERVAL_SECONDS` as needed; the interval minimum is 10 seconds.
+Also configure `P1_EMAIL_RECIPIENT` and `P1_EMAIL_ORIGIN_DOMAINS` for the actual
+mailbox address and permitted sender domains. The queue key must be base64 for
+32 random bytes and must remain outside the queue volume and source control.
+`DB_CONNECT_TIMEOUT_SECONDS` and `DB_SOCKET_TIMEOUT_SECONDS` have bounded
+non-secret defaults and can be overridden independently.
+
+Messages received through POP3 must carry `X-P1-Timestamp`, `X-P1-Nonce`, and
+`X-P1-Signature` headers matching the existing signed-envelope HMAC protocol.
+Unsigned or invalidly signed mail is rejected and audited, never treated as a
+trusted account. The local fake-mailbox test exercises acceptance, UID
+checkpointing, and a forged sender rejection without contacting a mail server.
+
+The previous application/runtime remains in Compose and in the repository. This
+change does not claim full behavioral parity or remove it; no active data,
+database volume, or server was modified.
 HTTP/Sanctum endpoints remain inherited internal/debug utilities, not the email CU
 acceptance path.
 

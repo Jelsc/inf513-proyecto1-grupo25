@@ -18,7 +18,8 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 final class EmailEnvelopeDecoder {
-    private static final int MAX_MESSAGE_BYTES = 32_768;
+    private static final int MAX_MESSAGE_BYTES = 7_500_000;
+    private static final int MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024;
     private static final int MAX_SUBJECT_BYTES = 2_048;
     private static final Pattern EMAIL = Pattern.compile(
             "^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9.-]+$");
@@ -68,11 +69,15 @@ final class EmailEnvelopeDecoder {
                 throw new EnvelopeException("envelope");
             }
         }
-        if (root.has("attachments")) {
-            JsonNode attachments = root.get("attachments");
-            if (!attachments.isArray() || !attachments.isEmpty()) {
-                throw new EnvelopeException("attachments");
-            }
+        JsonNode attachments = root.path("attachments");
+        if (!attachments.isMissingNode() && !attachments.isArray()) {
+            throw new EnvelopeException("attachments");
+        }
+        if (attachments.size() > 1) {
+            throw new EnvelopeException("attachments");
+        }
+        if (!attachments.isMissingNode() && !attachments.isEmpty()) {
+            validateAttachment(attachments.get(0));
         }
 
         String from = root.get("from").textValue();
@@ -114,7 +119,43 @@ final class EmailEnvelopeDecoder {
         }
 
         return new EmailEnvelope(from, to, messageId, rawSubject, decodeSubject(rawSubject), body,
-                autoSubmitted, precedence, replyTo, returnPath, root.has("auth"), root.get("auth"));
+                autoSubmitted, precedence, replyTo, returnPath,
+                attachments.isMissingNode() ? json.createArrayNode() : attachments.deepCopy(),
+                root.has("auth"), root.get("auth"));
+    }
+
+    private void validateAttachment(JsonNode attachment) throws EnvelopeException {
+        if (!attachment.isObject() || attachment.size() != 3
+                || !attachment.path("filename").isTextual() || !attachment.path("mime_type").isTextual()
+                || !attachment.path("content_base64").isTextual()) {
+            throw new EnvelopeException("attachments");
+        }
+        String filename = attachment.path("filename").textValue();
+        String mime = attachment.path("mime_type").textValue();
+        int dot = filename.lastIndexOf('.');
+        String extension = dot < 0 ? "" : filename.substring(dot + 1).toLowerCase(Locale.ROOT);
+        String expected = switch (extension) {
+            case "pdf" -> "application/pdf";
+            case "doc" -> "application/msword";
+            case "docx" -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+            default -> "";
+        };
+        String encoded = attachment.path("content_base64").textValue();
+        if (filename.isBlank() || filename.length() > 255 || filename.startsWith(".")
+                || filename.contains("..") || filename.contains("/") || filename.contains("\\")
+                || hasControl(filename) || !mime.equals(expected)
+                || encoded.length() > 6_990_508) {
+            throw new EnvelopeException("attachments");
+        }
+        try {
+            byte[] decoded = Base64.getDecoder().decode(encoded);
+            if (decoded.length == 0 || decoded.length > MAX_ATTACHMENT_BYTES
+                    || !Base64.getEncoder().encodeToString(decoded).equals(encoded)) {
+                throw new EnvelopeException("attachments");
+            }
+        } catch (IllegalArgumentException exception) {
+            throw new EnvelopeException("attachments");
+        }
     }
 
     private String optionalText(JsonNode root, String key, String fallback) throws EnvelopeException {
@@ -197,7 +238,8 @@ final class EmailEnvelopeDecoder {
 
     record EmailEnvelope(String from, String to, String messageId, String rawSubject,
                          String subject, String body, String autoSubmitted, String precedence,
-                         String replyTo, String returnPath, boolean authPresent, JsonNode auth) {}
+                         String replyTo, String returnPath, JsonNode attachments,
+                         boolean authPresent, JsonNode auth) {}
 
     static final class EnvelopeException extends Exception {
         private final String reason;

@@ -15,3 +15,4 @@ backend/bootstrap/cache/*
 **/*.sqlite*
 **/*.log
 java-backend/target/
+java-backend/config.properties

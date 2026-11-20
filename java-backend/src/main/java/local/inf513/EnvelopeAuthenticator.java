@@ -24,11 +24,13 @@ final class EnvelopeAuthenticator {
     private static final Set<String> ROLES = Set.of("administrator", "teacher", "student");
     private final ObjectMapper json = new ObjectMapper();
     private final Map<String, String> trustKeys;
-    private final boolean localEnvironment;
 
     EnvelopeAuthenticator(Map<String, String> trustKeys, boolean localEnvironment) {
+        this(trustKeys);
+    }
+
+    EnvelopeAuthenticator(Map<String, String> trustKeys) {
         this.trustKeys = Map.copyOf(trustKeys);
-        this.localEnvironment = localEnvironment;
     }
 
     Actor authenticate(EmailEnvelopeDecoder.EmailEnvelope envelope, boolean signedMode,
@@ -39,7 +41,7 @@ final class EnvelopeAuthenticator {
             }
             return null;
         }
-        if (!localEnvironment || !envelope.authPresent() || envelope.auth() == null
+        if (!envelope.authPresent() || envelope.auth() == null
                 || !envelope.auth().isObject() || envelope.auth().size() != 3) {
             throw new AuthenticationException("authentication");
         }
@@ -99,7 +101,23 @@ final class EnvelopeAuthenticator {
         values.put("message_id", envelope.messageId());
         values.put("subject", envelope.rawSubject());
         values.put("body", envelope.body());
-        values.put("attachments", java.util.List.of());
+        java.util.List<Map<String, Object>> attachments = new java.util.ArrayList<>();
+        for (JsonNode attachment : envelope.attachments()) {
+            try {
+                byte[] content = java.util.Base64.getDecoder().decode(
+                        attachment.path("content_base64").textValue());
+                Map<String, Object> metadata = new LinkedHashMap<>();
+                metadata.put("filename", attachment.path("filename").textValue());
+                metadata.put("mime_type", attachment.path("mime_type").textValue());
+                metadata.put("decoded_size", content.length);
+                metadata.put("content_digest", HexFormat.of().formatHex(
+                        MessageDigest.getInstance("SHA-256").digest(content)));
+                attachments.add(metadata);
+            } catch (NoSuchAlgorithmException | IllegalArgumentException exception) {
+                throw new IllegalStateException("Unable to canonicalize email attachment");
+            }
+        }
+        values.put("attachments", attachments);
         values.put("auto_submitted", envelope.autoSubmitted());
         values.put("precedence", envelope.precedence());
         values.put("reply_to", envelope.replyTo());

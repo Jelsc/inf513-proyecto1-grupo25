@@ -1,6 +1,0 @@
-{
-    "from": "reader@example.invalid",
-    "to": "repository@p1.invalid",
-    "message_id": "<p1-search-demo-001@example.invalid>",
-    "subject": "BUSCAR[\"economía\",\"1\"]"
-}

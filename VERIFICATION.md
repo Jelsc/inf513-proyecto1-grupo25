@@ -1,8 +1,71 @@
 # P1 verification evidence
 
-## Java email ingress/idempotency slice — November 20, 2026
+## Current schema baseline, configuration, and mailbox polling — November 20, 2026
 
-This is a bounded Java implementation milestone, **not CU1–CU8 parity**. Laravel
+The user confirmed that `database/init/001_initial_schema.sql` has already been
+applied to the VM's new database. Treat it as a fixed deployed baseline: do not
+rerun or rewrite it there. No VM, mail provider, existing `.env`, active container,
+or persistent data volume was accessed. No incremental schema script was needed.
+The previous application/runtime remains because full replacement parity has not
+been proven.
+
+Java now loads optional `config.properties`, with environment variables taking
+precedence and no credential defaults or secret logging. POP3/POP3S is opt-in,
+TLS-verified, read-only, UIDL-based, and accepts only signed messages. UID
+checkpointing occurs after DB persistence or durable encrypted-spool persistence.
+The configured poll interval rejects values below 10 seconds. The POP3 adapter
+was exercised using a loopback fake POP3 server; no external mailbox was contacted.
+
+| Actual check | Result |
+|---|---|
+| Full Java suite, from `java-backend/`: `docker run --rm -v "$(Get-Location):/workspace" -w /workspace maven:3.9.9-eclipse-temurin-17-alpine mvn -q test` | Passed: **51 tests, 0 failures, 0 errors**; the opt-in PostgreSQL test is skipped in this standalone run. |
+| `Pop3MailboxSourceTest` within the full suite | Passed against a loopback fake POP3 server; verified UIDL retrieval and no `DELE` command. |
+| Fresh PostgreSQL bootstrap + Java JDBC integration | Passed against a disposable PostgreSQL 17.6 container with no persistent volume or published port: 35 tables, all 27 FKs, required indexes, trigger, seed rows, no default user, and Java `AYUDA[]` ledger/outbox ingestion. |
+| Schema safety scan | No executable `DROP`, `TRUNCATE`, `DELETE FROM`, or system-altering statement in the initialization script. |
+| VM / real mail connectivity | Not attempted, as directed. SMTP/POP credentials and remote connectivity remain unverified. |
+
+The only failure during the test iteration was an incorrect test expectation of
+26 foreign keys; inspection showed the schema contains 27, including the
+`email_messages.actor_id` relation. Correcting that assertion made the disposable
+PostgreSQL integration pass; it did not require any schema change.
+
+The SQL bootstrap intentionally creates no application users or administrator.
+Provisioning the initial account remains an operator action through the approved
+account-creation process; no default password or user was added.
+
+## Java private attachment continuation - November 20, 2026
+
+Added the Java private-storage adapter using the existing academic private-disk
+root at `storage/app/private/academic`, mounted from the already-defined storage
+volume. The Java container runs with UID/GID 82 to match the PHP service's storage
+permissions. Uploads use generated `email-imports/<UUID>/<UUID>.<ext>` keys, strict
+filename/MIME/content checks, 5 MiB maximum, idempotency before writes, exact-key
+compensation on database failure, and the existing aged-orphan reconciliation.
+CU7 now inserts its file reference/snapshots into the transactional outbox.
+Optional SMTP locks and re-checks published/active/primary state and verifies
+storage key, file size, and SHA-256 before reading bytes. No migration or volume
+replacement was made.
+
+| Actual check | Result |
+|---|---|
+| Docker Maven suite | `docker run --rm --mount "type=bind,source=$((Get-Location).Path)\java-backend,target=/workspace" -w /workspace --entrypoint mvn maven:3.9.9-eclipse-temurin-17-alpine -B -ntp test` — **49 tests, 0 failures, 0 errors, 0 skipped** on H2/temp filesystem. |
+| `docker compose -p inf513-proyecto1 -f compose.yaml --env-file .env config --quiet` | Passed; no expanded settings/secrets printed. |
+| Read-only `docker ps` inspection | Existing API, Java API, and PostgreSQL containers remained healthy; active mappings unchanged. |
+| PostgreSQL attachment write/read test | Not run: it would require changing persistent user data or adding a database/service. No user rows were touched. |
+| Rebuild/restart/live SMTP | Not run by design; user requested active containers remain untouched and no SMTP service credentials/test recipient were supplied. |
+
+Production prerequisites: provision verified mailbox identity, SMTP credentials and
+TLS policy; define handling for ambiguous SMTP acceptance (duplicate delivery can
+occur); run a disposable PostgreSQL integration test for generated-key inserts,
+outbox relation and row-lock behavior; and exercise shared-volume ownership and
+reconciliation in a deployment-like environment. Current live containers are
+still running the previously built image; the code changes have not been deployed.
+
+
+## Java email ingress/idempotency slice - November 20, 2026
+
+Historical checkpoint, superseded by the private-attachment continuation above.
+This was a bounded Java implementation milestone, **not CU1-CU8 parity**. PHP service
 remains the behavior reference and its Compose service is retained. Java accepts
 bounded JSON email envelopes, validates origins/loop headers and RFC2047 Subjects,
 and runs only public `AYUDA[]`/`BUSCAR[...]`. It persists idempotency, admission
@@ -16,7 +79,7 @@ is local-only with retry/dead-letter handling. No migration or volume reset ran.
 | POST `AYUDA[]` JSON envelope to `/email/ingest` | `completed / ok`; replay returned `duplicate` with the same ID |
 | POST `/email/drain` twice | First drain processed 2 queued local replies; second processed 0 |
 | Read-only PostgreSQL status counts | 4 completed/ok and 1 prior forbidden message; 5 outbox entries delivered; no pending entries |
-| Compose container | `inf513-proyecto1-java-api-1` healthy; PostgreSQL healthy; Laravel was not started by Java-only verification |
+| Compose container | `inf513-proyecto1-java-api-1` healthy; PostgreSQL healthy; PHP service was not started by Java-only verification |
 
 The H2 suite covers envelope validation, canonical ledger hashing, duplicate and
 collision behavior, sender quota, audit/outbox creation, local delivery retries
@@ -48,14 +111,14 @@ identity and private CU commands remain unimplemented.
 Remaining before runtime migration: raw RFC822/MIME and attachment ingestion,
 signed identity/authentication, public CU2/CU3/CU6/CU7 command parity, private
 CU1/CU2/CU3/CU4/CU5/CU8 commands, production transport/mailbox integration, and
-dedicated PostgreSQL concurrency/parity testing. Keep Laravel until those gaps
+dedicated PostgreSQL concurrency/parity testing. Keep PHP service until those gaps
 are closed and verified.
 
 ## Java signed identity and own-products increment — November 20, 2026
 
 Added a separate `/email/ingest/signed-local` route, gated to `APP_ENV=local` or
 `testing`. It verifies sender-specific HMAC-SHA256 signatures over the canonical
-Laravel payload, ±300-second timestamps, lowercase nonce format, active
+PHP service payload, ±300-second timestamps, lowercase nonce format, active
 administrator/teacher/student identity under row lock, and nonce replay prevention.
 The new `MISPRODUCTOS[]` command returns at most 10 products owned by that identity,
 including drafts; administrators are intentionally scoped to their own products.
@@ -65,7 +128,7 @@ by default and is passed only to Java by Compose.
 The H2 suite now covers canonical payload ordering, successful own-only results,
 unsigned and invalid/inactive identities, tampering, expiry/future timestamps,
 exact idempotent retry, and nonce replay. These tests verify the local Java slice;
-they do not replace Laravel parity or production security review.
+they do not replace PHP service parity or production security review.
 
 | Actual check | Result |
 |---|---|
@@ -75,7 +138,7 @@ they do not replace Laravel parity or production security review.
 | Live signed-ingress request | Not run; no local account/key fixture was provisioned. HMAC/private behavior is verified in isolated H2 tests. |
 
 No database volume was removed, no migration was run, no trust key was configured,
-and Laravel was not stopped or deactivated.
+and PHP service was not stopped or deactivated.
 
 ### Paths changed in this milestone
 
@@ -273,7 +336,7 @@ they are not feature source. No environment files, Composer manifest/lock, PDFs,
   and again on retry. Applied quick path first, exact command/CU tables, followed
   by format, trust, durability and protected diagnostics details.
 - No SDD/subagent skills or delegation used. No P1 CodeGraph index existed;
-  ordinary inspection was used without initializing one. Laravel 13 database
+  ordinary inspection was used without initializing one. PHP service 13 database
   transaction/locking/testing documentation was consulted through Context7.
 
 ## Historical scaffold verification — November 14, 2026
@@ -296,7 +359,7 @@ All Compose operations used `-p inf513-proyecto1 -f compose.yaml --env-file .env
 | `exec -T api composer test` | 4 tests: 3 passed, 1 skipped; 11 assertions; PHP 8.4.22 / PHPUnit 12.5.43 |
 | Direct PHPUnit with conflicting inherited PostgreSQL settings | Same 4 tests / 11 assertions / 1 skip; SQLite isolation held |
 | `exec -T -e DB_DATABASE=invalid_non_p1 api php tools/migrate.php` | Rejected before database connection, explicit exit code 1 |
-| `exec -T api php artisan about --only=environment` | Independent INF513Project1 app; Laravel 13.40.0; local environment; Spanish locale |
+| `exec -T api php artisan about --only=environment` | Independent INF513Project1 app; PHP service 13.40.0; local environment; Spanish locale |
 | `exec -T api vendor/bin/pint --test tools tests/TestCase.php tests/bootstrap.php tests/Feature/ReusedBackendTest.php routes/console.php routes/web.php config/logging.php database/seeders/DatabaseSeeder.php` | PASS: 9 files |
 | `Invoke-RestMethod http://127.0.0.1:8082/api/health` | `status=ok`, `service=academic-repository-api` |
 | `exec -T api php artisan p1:log-smoke` | Fixed synthetic info message emitted to stderr; no authentication content |
@@ -333,7 +396,7 @@ Result: `inf513_proyecto1 | 11 | 0 | 1`. No accounts were seeded; the persistent
 P1 database retained its migrations after the isolated tests. This confirms
 trigger creation, not PostgreSQL trigger execution semantics.
 
-The migration guard initially exposed a standalone Laravel bootstrap gotcha:
+The migration guard initially exposed a standalone PHP service bootstrap gotcha:
 an uncaught exception was rendered but the process exited zero. The tool now
 uses explicit rejection exits and a caught failure path. Its rejection was
 rechecked and returned exit 1.
@@ -368,3 +431,27 @@ containers, networks, and volumes were not modified by this work.
 No mailbox polling, parser, mail-command authentication, dispatcher, message
 idempotency, or automatic replies were implemented or tested. No SMTP catcher
 was needed. HTTP/Sanctum endpoints are inherited internal/debug utilities.
+## Java CU1–CU8 integration checkpoint — November 20, 2026
+
+Integrated the isolated CU1–CU8 command handlers with the Java subject parser,
+signed-actor routing, bounded RFC822/MIME adapter, and configurable SMTP transport.
+Public read commands remain unauthenticated; administrative commands and reports
+require a signed active administrator; owner-scoped operations receive the signed
+actor. Outbox retries use the delivery transport and do not re-run command
+execution.
+
+Verification: `docker compose -p p1-java-parity-check build java-api` passed,
+including `mvn package` and the full Maven test suite in the Docker build stage.
+The isolated Compose `run` attempt could not start its database because the
+existing local PostgreSQL already owns loopback port 5432; the Java image build
+was then completed without starting Compose dependencies. No active runtime was
+changed. The existing `inf513-proyecto1-java-api-1`, `inf513-proyecto1-api-1`,
+and `inf513-proyecto1-db-1` containers remained healthy.
+
+At that checkpoint, parity or production readiness was not established. No PostgreSQL
+command/authorization exercise or end-to-end ingress-to-outbox runtime test was
+performed. Attachments were then parsed and bounded but rejected because safe
+private storage had not yet been integrated; the continuation above records the
+current implementation. SMTP remains optional, unconfigured, and unverified
+against a live server. Keep the current application/runtime active until
+operational checks are resolved.

@@ -34,7 +34,20 @@ final class CommandParser {
             throw new CommandException("syntax");
         }
         String command = matcher.group(1);
-        if (!List.of("AYUDA", "BUSCAR", "DETALLE", "MISPRODUCTOS").contains(command)) {
+        if (!List.of("AYUDA", "BUSCAR", "DETALLE", "MISPRODUCTOS",
+                "USUARIOS_LISTAR", "USUARIO_CREAR", "USUARIO_ACTUALIZAR", "USUARIO_ACTIVAR",
+                "USUARIO_DESACTIVAR", "NOTICIAS_BORRADORES", "NOTICIA_CREAR", "NOTICIA_ACTUALIZAR",
+                "NOTICIA_PUBLICAR", "NOTICIAS", "BUSCAR_NOTICIAS", "NOTICIA_DETALLE",
+                "PRODUCTO_CREAR", "PRODUCTO_ACTUALIZAR", "CLASIFICACIONES",
+                "TIPO_PRODUCTO_CREAR", "TIPO_PRODUCTO_ACTUALIZAR", "LINEA_INVESTIGACION_CREAR",
+                "LINEA_INVESTIGACION_ACTUALIZAR", "AREA_TEMATICA_CREAR",
+                "AREA_TEMATICA_ACTUALIZAR", "MIS_PROYECTOS", "MIS_EXTENSIONES",
+                "PROYECTO_CREAR", "PROYECTO_ACTUALIZAR", "EXTENSION_CREAR", "EXTENSION_ACTUALIZAR",
+                "TIPOS_EXTENSION", "TIPO_EXTENSION_CREAR", "TIPO_EXTENSION_ACTUALIZAR",
+                "PRODUCTO_ENVIAR_REVISION", "PRODUCTO_HISTORIAL", "PRODUCTO_REVISAR_COLA",
+                "PRODUCTO_OBSERVAR", "PRODUCTO_RECHAZAR", "PRODUCTO_APROBAR", "PRODUCTO_PUBLICAR",
+                "ARCHIVOS_PRODUCTO", "ARCHIVO_SUBIR", "ARCHIVO_PRINCIPAL", "ARCHIVO_ARCHIVAR", "ARCHIVO_DESCARGAR",
+                "REPORTE", "REPORTE_NEGOCIO", "REPORTE_ACCESO").contains(command)) {
             throw new CommandException("unknown_command");
         }
 
@@ -56,7 +69,11 @@ final class CommandParser {
                 }
                 parameters.add(value);
             }
-            if ((List.of("AYUDA", "MISPRODUCTOS").contains(command) && !parameters.isEmpty())
+            if (parameters.size() > 6
+                    || (List.of("AYUDA", "MISPRODUCTOS", "CLASIFICACIONES", "TIPOS_EXTENSION",
+                            "PRODUCTO_REVISAR_COLA", "REPORTE", "REPORTE_NEGOCIO", "REPORTE_ACCESO",
+                            "USUARIOS_LISTAR", "NOTICIAS_BORRADORES", "NOTICIAS").contains(command)
+                        && !parameters.isEmpty())
                     || (command.equals("DETALLE") && parameters.size() != 1)
                     || (command.equals("BUSCAR") && (parameters.isEmpty() || parameters.size() > 6))) {
                 throw new CommandException("parameters");

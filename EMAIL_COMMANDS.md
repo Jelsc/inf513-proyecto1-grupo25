@@ -1,32 +1,23 @@
 # Process a local email fixture safely
 
-P1 now implements a first email-processing vertical slice: JSON ingress → strict
-Subject parser → authorized service adapter → transactional ledger and reply
-outbox → durable **local-only** delivery. The JSON fixture supports one bounded
-signed-local upload and metadata-only CU7 outbox references; real SMTP/IMAP and
-attachment-byte delivery remain pending.
+P1 implements JSON ingress, strict Subject parsing, authorized command handling,
+a transactional ledger/outbox, and durable local delivery. Signed-local upload
+accepts one bounded private attachment; CU7 records a metadata reference. An
+optional SMTP transport can attach bytes after current publication checks.
 
-## Java parity progress
+## Java parity status
 
-Laravel remains the complete email-command implementation. The Java service now
-accepts bounded JSON envelopes at `POST /email/ingest`,
-validates sender/recipient/origin and loop headers, decodes RFC2047 Subject words,
-and runs only public `AYUDA[]`, published-only `BUSCAR[...]`, and
-published-metadata-only `DETALLE[...]`. A separate
-`POST /email/ingest/signed-local` route supports development-only HMAC identity and
-`MISPRODUCTOS[]` for the active sender account, returning at most 10 own products
-(including drafts). Trust keys are per normalized sender, at least 32 bytes, and
-provided through `P1_EMAIL_TRUST_KEYS`, which defaults empty. It persists
-idempotency/collision state, admission checks, audit events and a reply outbox in
-the existing schema. `POST /email/drain` writes to a local-only delivery sink with
-retry/backoff and dead-letter behavior. `POST /commands/public` remains a
-subject-only local adapter.
+Java includes bounded RFC822/MIME parsing, optional configurable SMTP delivery,
+transactional CU command routing, signed-local identity, and H2 tests. The local
+delivery sink remains the default. CU5 writes validated uploads into the existing
+private storage volume; CU7 stores the existing file ID plus metadata snapshots
+in the outbox. SMTP has not been verified against a real mail server.
 
-This is not raw RFC822/MIME parsing: attachments must be absent or empty, and the
-public/private command sets are incomplete. Signed identity is gated to local or
-testing environments and the outbox does not send real email. Do not switch off
-Laravel until the remaining commands and operational behavior have equivalent
-tests and PostgreSQL verification.
+This is **not a verified production migration**. End-to-end command parity and
+PostgreSQL authorization/data checks remain incomplete. Uploads require signed-
+local identity and one PDF/DOC/DOCX file up to 5 MiB. The process uses the existing
+private disk root and generated storage keys. Keep the current application/runtime
+active until operational parity checks are complete.
 
 ## Quick path
 
@@ -86,8 +77,8 @@ Square brackets are required, including for zero-parameter commands.
 | `PRODUCTO_ENVIAR_REVISION["code"]`, `PRODUCTO_HISTORIAL["code"]` | Signed active owner/Administrator | Uses editorial service owner policy; submit follows service transitions; history is owner/admin scoped | CU5 editorial commands |
 | `PRODUCTO_REVISAR_COLA[]`, `PRODUCTO_OBSERVAR["code","note"]`, `PRODUCTO_RECHAZAR["code","note"]`, `PRODUCTO_APROBAR["code"]`, `PRODUCTO_PUBLICAR["code"]` | Signed active Administrator | Existing editorial service transition and primary-file policies | CU5 editorial commands |
 | `ARCHIVOS_PRODUCTO["code"]`, `ARCHIVO_PRINCIPAL["code","file_id"]`, `ARCHIVO_ARCHIVAR["code","file_id"]` | Signed active owner/Administrator | Existing file service authorization and editable-state rules | CU5 file-management commands |
-| `ARCHIVO_SUBIR["code","true_or_false"]` | Signed active owner/Administrator, local/testing only | Exactly one attachment encoded in signed JSON fixture; service validates/stores under generated private `email-imports/`; metadata-only response | CU5 local upload adapter |
-| `ARCHIVO_DESCARGAR["published_product_code"]` | Anonymous public ingress only | Published product's active primary file; transaction stores an outbox relation/snapshots, never bytes/path/URL; local reply does not attach content | CU7 download request only |
+| `ARCHIVO_SUBIR["code","true|false"]` plus one MIME attachment | Signed active owner/Administrator, local signed endpoint only | PDF/DOC/DOCX; strict filename/MIME/content signature, 5 MiB cap, generated key under existing private disk, DB transaction compensation | CU5 local fixture |
+| `ARCHIVO_DESCARGAR["published_product_code"]` | Anonymous | Published active-primary metadata reference inserted in the outbox transaction; SMTP re-checks publication/primary state and checksum before reading private bytes | CU7 local/outbox |
 
 `BUSCAR` accepts an empty search string to browse published products. Optional
 `page` defaults to `"1"`, must be decimal `"1"`–`"999"` without leading zeros.
@@ -130,9 +121,9 @@ private news bodies in public commands.
 | CU2 portal/news | Public published list/search/detail and administrator draft/create/update/publish command adapters implemented for the local envelope. Production mail transport remains pending. |
 | CU3 catalog/classification/metadata/code | Own-product management and classification administration command adapters implemented through existing services. |
 | CU4 research/extension/linkage | Owner/admin project and extension operations plus extension-type administration implemented through existing services. |
-| CU5 files/editorial workflow | Editorial transitions/history and file list/primary/archive/upload command adapters work in the local signed JSON fixture. Raw RFC822/MIME attachment intake remains pending. |
+| CU5 files/editorial workflow | Editorial transitions/history and file list/primary/archive/upload work in a signed-local JSON or MIME fixture. Uploads use the shared private volume; reconciliation removes old generated orphans. |
 | CU6 search/filter/keywords | Published text/keyword search, pagination, and year/type/line/area filters supported by the local command adapter. |
-| CU7 detail/download | Published metadata plus active-primary download request/outbox reference supported locally. The database-only transport does not deliver file bytes; real email attachments remain pending. |
+| CU7 detail/download | Published metadata plus active-primary outbox reference supported. The local sink stores no delivered bytes; optional SMTP re-checks publication/active/primary state and integrity before attaching content. |
 | CU8 reports/stats | Quick totals plus bounded business and access aggregate commands implemented. Export formats are not included in the approved CU scope here. |
 
 Complex mutations take one string parameter containing a JSON object. Objects reject unknown top-level keys and are type/count/field-length validated. The parser allows at most six parameters; ordinary values are capped at 512 bytes and JSON-object values at 6,000 bytes. Subject is capped at 8,192 bytes and replies at 20,000 bytes. `AYUDA[]` lists every grammar, role and CU mapping; this guide defines exact mutation fields.
@@ -208,7 +199,7 @@ whether the sender's account exists.
 
 The separate `--signed-local` mode requires all of:
 
-1. Laravel environment `local` or `testing`.
+1. PHP service environment `local` or `testing`.
 2. `P1_EMAIL_TRUST_KEYS`: a private JSON object mapping each exact normalized
    sender to its own independent random secret of at least 32 bytes. Compose
    passes it to P1 only; it defaults to empty, so signed mode is disabled by default.
@@ -278,13 +269,12 @@ no matching `AcademicProductFile` disk/path reference. Newer files, referenced
 files, and all unrelated private-storage keys are untouched. A crash orphan may
 remain until this command runs.
 
-CU7 inserts an outbox relation to the existing `AcademicProductFile` row plus
-filename/MIME/size/checksum snapshots in the same SQL transaction as its success
-response. Inspection reveals only those metadata snapshots. The current transport
-is database-only and delivers neither bytes nor URL. A future SMTP adapter MUST
-re-check that the product is still published and the file is active/primary, then
-resolve private bytes through the file service before attaching them. SMTP/IMAP,
-verified mailbox identity, and real email delivery remain pending.
+CU7 inserts an outbox relation to the existing file row plus filename/MIME/size/
+checksum snapshots in the same SQL transaction as its success response. Inspection
+reveals only metadata. The local sink does not deliver bytes. SMTP re-locks and
+re-checks published/active/primary state, validates the generated private key,
+size and checksum, then attaches bytes. SMTP/IMAP deployment, verified mailbox
+identity, and real-server delivery remain pending.
 
 ## Durability, bounds, and concurrency
 
@@ -306,11 +296,12 @@ and capacity rejection get a generic CLI rejection and protected audit event onl
 No stack trace, exception message, SQL, credential, or internal path is rendered
 to the sender. Queries use existing ORM/bound parameters, never user SQL.
 
-The current transport is database-only and participates in the transaction.
-**Exactly-once SMTP is not claimed.** A future SMTP adapter needs leases/send
-timeouts, a stable outbound message ID, ambiguous-send handling and an operator
-policy: retrying after an SMTP timeout can duplicate mail, while refusing retries
-can lose mail. It must never retry by rerunning the inbound command.
+The local transport is database-only and participates in the transaction.
+Optional SMTP holds the outbox transaction while sending and uses a stable
+outbound Message-ID, but SMTP acceptance followed by a lost response is
+ambiguous: retries can duplicate mail. **Exactly-once SMTP is not claimed.**
+Production use still needs an operator policy for ambiguous sends and dead
+letters; retries never re-run the inbound command.
 
 SQLite tests verify state, authorization, savepoint rollback, replay and retries;
 they do not prove PostgreSQL multi-process lock contention behavior. The guarded

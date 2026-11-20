@@ -7,6 +7,7 @@ import com.sun.net.httpserver.HttpServer;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
+import java.nio.file.Path;
 import java.nio.charset.StandardCharsets;
 import java.nio.ByteBuffer;
 import java.nio.charset.CharacterCodingException;
@@ -22,32 +23,81 @@ import java.util.concurrent.Executors;
 
 public final class Application {
     private static final int MAX_REQUEST_BYTES = 32_768;
+    private static final int MAX_RAW_EMAIL_BYTES = Rfc822EmailAdapter.MAX_RAW_BYTES;
     private static final ObjectMapper JSON = new ObjectMapper();
+    private static Config config;
 
     private Application() {}
 
     public static void main(String[] args) throws IOException {
-        String host = requiredEnv("DB_HOST");
-        String port = requiredEnv("DB_PORT");
-        String database = requiredEnv("DB_DATABASE");
-        String username = requiredEnv("DB_USERNAME");
-        String password = requiredEnv("DB_PASSWORD");
+        config = Config.load();
+        String host = config.required("DB_HOST");
+        String port = config.required("DB_PORT");
+        String database = config.required("DB_DATABASE");
+        String username = config.required("DB_USERNAME");
+        String password = config.required("DB_PASSWORD");
         String jdbcUrl = "jdbc:postgresql://" + host + ":" + port + "/" + database;
         Properties dbProperties = new Properties();
         dbProperties.setProperty("user", username);
         dbProperties.setProperty("password", password);
+        dbProperties.setProperty("connectTimeout",
+                Integer.toString(config.integer("DB_CONNECT_TIMEOUT_SECONDS", 10, 1, 120)));
+        dbProperties.setProperty("socketTimeout",
+                Integer.toString(config.integer("DB_SOCKET_TIMEOUT_SECONDS", 30, 1, 300)));
         boolean localEnvironment = java.util.Set.of("local", "testing")
-                .contains(System.getenv().getOrDefault("APP_ENV", "production"));
+                .contains(config.getOrDefault("APP_ENV", "production"));
+        Map<String, String> configuredTrustKeys = trustKeys(config.getOrDefault("P1_EMAIL_TRUST_KEYS", ""));
         PublicCommands publicCommands = new PublicCommands(
                 () -> DriverManager.getConnection(jdbcUrl, dbProperties));
         EmailEnvelopeDecoder emailIngress = new EmailEnvelopeDecoder(
-                System.getenv().getOrDefault("P1_EMAIL_RECIPIENT", "repository@p1.invalid"),
-                System.getenv().getOrDefault("P1_EMAIL_ORIGIN_DOMAINS", "example.invalid"));
+                config.getOrDefault("P1_EMAIL_RECIPIENT", "repository@p1.invalid"),
+                config.getOrDefault("P1_EMAIL_ORIGIN_DOMAINS", "example.invalid"));
         EnvelopeAuthenticator authenticator = new EnvelopeAuthenticator(
-                trustKeys(System.getenv().getOrDefault("P1_EMAIL_TRUST_KEYS", "")), localEnvironment);
+                configuredTrustKeys, localEnvironment);
         EmailPipeline emailPipeline = new EmailPipeline(
                 () -> DriverManager.getConnection(jdbcUrl, dbProperties),
-                emailIngress, authenticator, new CommandParser(), publicCommands);
+                emailIngress, authenticator, new CommandParser(), publicCommands,
+                deliveryTransport(), new PrivateAttachmentStore(Path.of(
+                        config.getOrDefault("P1_PRIVATE_STORAGE_ROOT", "/var/lib/p1/private/academic"))));
+        String queueRoot = config.getOrDefault("P1_INBOUND_QUEUE_ROOT", "/var/lib/p1/inbound");
+        String queueKey = config.required("P1_INBOUND_QUEUE_KEY");
+        DurableInboundQueue inboundQueue = new DurableInboundQueue(Path.of(queueRoot), queueKey);
+        var replayWorker = Executors.newSingleThreadScheduledExecutor(runnable -> {
+            Thread thread = new Thread(runnable, "inbound-queue-replay");
+            thread.setDaemon(true);
+            return thread;
+        });
+        replayWorker.scheduleWithFixedDelay(() -> {
+            try {
+                inboundQueue.replay(emailPipeline);
+            } catch (IOException ignored) {
+                // Keep the durable record for the next retry/operator inspection.
+            }
+        }, 5, 10, java.util.concurrent.TimeUnit.SECONDS);
+        if (config.bool("P1_POP_ENABLED", false)) {
+            if (configuredTrustKeys.isEmpty()) {
+                throw new IllegalStateException("P1_EMAIL_TRUST_KEYS is required when POP3 polling is enabled");
+            }
+            Pop3MailboxSource mailboxSource = new Pop3MailboxSource(
+                    config.required("P1_POP_HOST"),
+                    config.integer("P1_POP_PORT", 995, 1, 65535),
+                    config.required("P1_POP_USERNAME"),
+                    config.required("P1_POP_PASSWORD"),
+                    config.bool("P1_POP_SSL", true),
+                    config.bool("P1_POP_STARTTLS", false),
+                    config.integer("P1_POP_TIMEOUT_MS", 10000, 100, 120000));
+            int pollInterval = config.integer("P1_POP_POLL_INTERVAL_SECONDS", 30, 10, 86_400);
+            ProcessedMailboxUids mailboxUids = new ProcessedMailboxUids(
+                    Path.of(queueRoot, "pop3-processed"), queueKey);
+            var mailboxWorker = Executors.newSingleThreadScheduledExecutor(runnable -> {
+                Thread thread = new Thread(runnable, "pop3-inbound-poller");
+                thread.setDaemon(true);
+                return thread;
+            });
+            mailboxWorker.scheduleWithFixedDelay(
+                    new MailboxPoller(mailboxSource, mailboxUids, inboundQueue, emailPipeline),
+                    0, pollInterval, java.util.concurrent.TimeUnit.SECONDS);
+        }
 
         HttpServer server = HttpServer.create(new InetSocketAddress("0.0.0.0", 8080), 0);
         server.setExecutor(Executors.newFixedThreadPool(8));
@@ -109,9 +159,9 @@ public final class Application {
             }
         });
         server.createContext("/email/ingest",
-                exchange -> ingestEmail(exchange, emailPipeline, false, localEnvironment));
+                exchange -> ingestEmail(exchange, emailPipeline, inboundQueue, false, localEnvironment));
         server.createContext("/email/ingest/signed-local",
-                exchange -> ingestEmail(exchange, emailPipeline, true, localEnvironment));
+                exchange -> ingestEmail(exchange, emailPipeline, inboundQueue, true, localEnvironment));
         server.createContext("/email/drain", exchange -> {
             if (!localEnvironment) {
                 send(exchange, 404, "{\"status\":\"error\",\"result_code\":\"not_found\"}");
@@ -154,7 +204,7 @@ public final class Application {
     }
 
     private static void ingestEmail(com.sun.net.httpserver.HttpExchange exchange,
-                                    EmailPipeline pipeline, boolean signedMode,
+                                    EmailPipeline pipeline, DurableInboundQueue queue, boolean signedMode,
                                     boolean localEnvironment) throws IOException {
         if (!localEnvironment) {
             send(exchange, 404, "{\"status\":\"error\",\"result_code\":\"not_found\"}");
@@ -164,23 +214,47 @@ public final class Application {
             send(exchange, 405, "{\"status\":\"error\",\"result_code\":\"method_not_allowed\"}");
             return;
         }
-        byte[] input = exchange.getRequestBody().readNBytes(MAX_REQUEST_BYTES + 1);
-        if (input.length > MAX_REQUEST_BYTES) {
+        String contentType = exchange.getRequestHeaders().getFirst("Content-Type");
+        boolean jsonEnvelope = contentType == null
+                || contentType.toLowerCase(java.util.Locale.ROOT).startsWith("application/json");
+        int inputLimit = MAX_RAW_EMAIL_BYTES;
+        byte[] input = exchange.getRequestBody().readNBytes(inputLimit + 1);
+        if (input.length > inputLimit) {
             send(exchange, 413, "{\"status\":\"error\",\"result_code\":\"message_size\"}");
             return;
         }
         String payload;
         try {
-            payload = StandardCharsets.UTF_8.newDecoder()
-                    .onMalformedInput(CodingErrorAction.REPORT)
-                    .onUnmappableCharacter(CodingErrorAction.REPORT)
-                    .decode(ByteBuffer.wrap(input)).toString();
+            if (jsonEnvelope) {
+                payload = StandardCharsets.UTF_8.newDecoder()
+                        .onMalformedInput(CodingErrorAction.REPORT)
+                        .onUnmappableCharacter(CodingErrorAction.REPORT)
+                        .decode(ByteBuffer.wrap(input)).toString();
+            } else {
+                payload = new Rfc822EmailAdapter().toEnvelope(input);
+            }
         } catch (CharacterCodingException exception) {
             EmailPipeline.IngestResult result = pipeline.rejectIngress("headers");
             sendIngestResult(exchange, result);
             return;
+        } catch (EmailEnvelopeDecoder.EnvelopeException exception) {
+            EmailPipeline.IngestResult result = pipeline.rejectIngress(exception.reason());
+            sendIngestResult(exchange, result);
+            return;
         }
-        sendIngestResult(exchange, pipeline.ingest(payload, signedMode));
+        EmailPipeline.IngestResult result = pipeline.ingest(payload, signedMode);
+        if (!"unavailable".equals(result.resultCode())) {
+            sendIngestResult(exchange, result);
+            return;
+        }
+        try {
+            String id = queue.enqueue(payload, signedMode);
+            send(exchange, 202, "{\"id\":\"" + id + "\",\"status\":\"queued\",\"result_code\":\"pending\"}");
+        } catch (DurableInboundQueue.QueueFullException exception) {
+            send(exchange, 503, "{\"status\":\"error\",\"result_code\":\"queue_full\"}");
+        } catch (IOException exception) {
+            send(exchange, 503, "{\"status\":\"error\",\"result_code\":\"queue_unavailable\"}");
+        }
     }
 
     private static void sendIngestResult(com.sun.net.httpserver.HttpExchange exchange,
@@ -215,11 +289,26 @@ public final class Application {
         }
     }
 
-    private static String requiredEnv(String name) {
-        String value = System.getenv(name);
-        if (value == null || value.isBlank()) {
-            throw new IllegalStateException("Required environment variable is missing: " + name);
+    private static EmailDeliveryTransport deliveryTransport() {
+        String selected = config.getOrDefault("P1_EMAIL_TRANSPORT", "local");
+        if (selected.equalsIgnoreCase("local")) {
+            return new LocalEmailDeliveryTransport();
         }
-        return value;
+        if (!selected.equalsIgnoreCase("smtp")) {
+            throw new IllegalStateException("P1_EMAIL_TRANSPORT must be local or smtp");
+        }
+        int port = config.integer("P1_EMAIL_SMTP_PORT", 587, 1, 65535);
+        int timeout = config.integer("P1_EMAIL_SMTP_TIMEOUT_MS", 10000, 100, 120000);
+        return new SmtpEmailDeliveryTransport(
+                config.required("P1_EMAIL_SMTP_HOST"), port,
+                optionalEnv("P1_EMAIL_SMTP_USERNAME"), optionalEnv("P1_EMAIL_SMTP_PASSWORD"),
+                config.required("P1_EMAIL_SMTP_FROM"),
+                config.bool("P1_EMAIL_SMTP_STARTTLS", true),
+                config.bool("P1_EMAIL_SMTP_SSL", false), timeout,
+                Path.of(config.getOrDefault("P1_PRIVATE_STORAGE_ROOT", "/var/lib/p1/private/academic")));
+    }
+
+    private static String optionalEnv(String name) {
+        return config.get(name);
     }
 }

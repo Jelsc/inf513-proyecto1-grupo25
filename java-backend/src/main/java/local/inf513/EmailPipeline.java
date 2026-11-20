@@ -13,7 +13,10 @@ import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
+import com.fasterxml.jackson.databind.JsonNode;
+import java.util.ArrayList;
 
 final class EmailPipeline {
     private static final int SENDER_HOURLY_LIMIT = 30;
@@ -24,15 +27,31 @@ final class EmailPipeline {
     private final EmailEnvelopeDecoder ingress;
     private final EnvelopeAuthenticator authenticator;
     private final CommandParser parser;
-    private final PublicCommands commands;
+    private final CommandRouter commands;
+    private final EmailDeliveryTransport delivery;
+    private final PrivateAttachmentStore attachmentStore;
 
     EmailPipeline(PublicCommands.ConnectionFactory connections, EmailEnvelopeDecoder ingress,
                   EnvelopeAuthenticator authenticator, CommandParser parser, PublicCommands commands) {
+        this(connections, ingress, authenticator, parser, commands, new LocalEmailDeliveryTransport());
+    }
+
+    EmailPipeline(PublicCommands.ConnectionFactory connections, EmailEnvelopeDecoder ingress,
+                  EnvelopeAuthenticator authenticator, CommandParser parser, PublicCommands commands,
+                  EmailDeliveryTransport delivery) {
+        this(connections, ingress, authenticator, parser, commands, delivery, null);
+    }
+
+    EmailPipeline(PublicCommands.ConnectionFactory connections, EmailEnvelopeDecoder ingress,
+                  EnvelopeAuthenticator authenticator, CommandParser parser, PublicCommands commands,
+                  EmailDeliveryTransport delivery, PrivateAttachmentStore attachmentStore) {
         this.connections = connections;
         this.ingress = ingress;
         this.authenticator = authenticator;
         this.parser = parser;
-        this.commands = commands;
+        this.commands = new CommandRouter(commands, connections);
+        this.delivery = delivery;
+        this.attachmentStore = attachmentStore;
     }
 
     IngestResult ingest(String rawEnvelope) {
@@ -45,10 +64,11 @@ final class EmailPipeline {
         try {
             envelope = ingress.decode(rawEnvelope);
         } catch (EmailEnvelopeDecoder.EnvelopeException exception) {
-            recordRejected(correlationId, exception.reason(), null);
-            return new IngestResult(correlationId, "rejected", "rejected");
+            boolean persisted = recordRejected(correlationId, exception.reason(), null);
+            return new IngestResult(correlationId, "rejected", persisted ? "rejected" : "unavailable");
         }
 
+        List<String> storedKeys = new ArrayList<>();
         try (Connection connection = connections.open()) {
             connection.setAutoCommit(false);
             try {
@@ -60,7 +80,8 @@ final class EmailPipeline {
                     throw new Rejection(exception.reason());
                 }
                 String key = sha256(phpJson(List.of(signedMode, envelope.from(), envelope.to(), envelope.messageId())));
-                String fingerprint = sha256(phpJson(List.of(envelope.rawSubject(), envelope.body(), List.of())));
+                String fingerprint = sha256(phpJson(List.of(
+                        envelope.rawSubject(), envelope.body(), jsonValue(envelope.attachments()))));
                 ExistingMessage existing = findByKey(connection, key);
                 if (existing != null) {
                     if (!MessageDigest.isEqual(
@@ -82,6 +103,7 @@ final class EmailPipeline {
                 insertMessage(connection, correlationId, key, fingerprint, senderHash, nonceHash,
                         actor == null ? null : actor.id());
                 String command = null;
+                String downloadCode = null;
                 String status;
                 String resultCode;
                 String resultBody;
@@ -89,16 +111,26 @@ final class EmailPipeline {
                 try {
                     CommandParser.ParsedCommand parsed = parser.parse(envelope.subject());
                     command = parsed.command();
-                    resultBody = commands.execute(parsed, connection, actor);
+                    if ("ARCHIVO_DESCARGAR".equals(command) && !parsed.parameters().isEmpty()) {
+                        downloadCode = parsed.parameters().get(0);
+                    }
+                    JsonNode attachment = envelope.attachments().isEmpty() ? null : envelope.attachments().get(0);
+                    if (attachment != null && !parsed.command().equals("ARCHIVO_SUBIR")) {
+                        throw new CommandParser.CommandException("attachments");
+                    }
+                    resultBody = commands.execute(parsed, connection, actor, attachment,
+                            signedMode, attachmentStore, storedKeys);
                     status = "completed";
                     resultCode = "ok";
                 } catch (CommandParser.CommandException exception) {
                     connection.rollback(commandSavepoint);
+                    storedKeys.forEach(attachmentStore == null ? storedKey -> {} : attachmentStore::delete);
                     resultBody = safeCommandError(exception.code());
                     status = "error";
                     resultCode = exception.code();
                 } catch (SQLException exception) {
                     connection.rollback(commandSavepoint);
+                    storedKeys.forEach(attachmentStore == null ? storedKey -> {} : attachmentStore::delete);
                     resultBody = "No se pudo procesar el comando. Contacte al administrador con el identificador de referencia.";
                     status = "error";
                     resultCode = "internal_error";
@@ -114,7 +146,11 @@ final class EmailPipeline {
                 updateMessage(connection, correlationId, command, status, resultCode);
                 String reply = ("completed".equals(status) ? "Éxito" : "Error")
                         + "\nReferencia: " + correlationId + "\n" + truncateUtf8(resultBody, MAX_REPLY_BYTES);
-                insertOutbox(connection, UUID.randomUUID().toString(), correlationId, envelope.from(), reply);
+                UUID outboxId = UUID.randomUUID();
+                insertOutbox(connection, outboxId.toString(), correlationId, envelope.from(), reply);
+                if ("completed".equals(status) && "ARCHIVO_DESCARGAR".equals(command)) {
+                    attachPublishedFile(connection, outboxId, downloadCode);
+                }
                 audit(connection, correlationId, resultCode, null);
                 connection.commit();
                 return new IngestResult(correlationId, status, resultCode);
@@ -125,10 +161,12 @@ final class EmailPipeline {
                 return new IngestResult(correlationId, "rejected", "rejected");
             } catch (SQLException exception) {
                 connection.rollback();
+                storedKeys.forEach(attachmentStore == null ? keyValue -> {} : attachmentStore::delete);
                 recordRejected(correlationId, "ingress_failure", exception);
                 return new IngestResult(correlationId, "rejected", "unavailable");
             }
         } catch (SQLException exception) {
+            storedKeys.forEach(attachmentStore == null ? keyValue -> {} : attachmentStore::delete);
             recordRejected(correlationId, "ingress_failure", exception);
             return new IngestResult(correlationId, "rejected", "unavailable");
         }
@@ -136,8 +174,8 @@ final class EmailPipeline {
 
     IngestResult rejectIngress(String reason) {
         String correlationId = UUID.randomUUID().toString();
-        recordRejected(correlationId, reason, null);
-        return new IngestResult(correlationId, "rejected", "rejected");
+        boolean persisted = recordRejected(correlationId, reason, null);
+        return new IngestResult(correlationId, "rejected", persisted ? "rejected" : "unavailable");
     }
 
     int drain(int requestedLimit) throws SQLException {
@@ -150,7 +188,7 @@ final class EmailPipeline {
             try (Connection connection = connections.open()) {
                 connection.setAutoCommit(false);
                 try (PreparedStatement select = connection.prepareStatement("""
-                        SELECT id, message_id, attempts FROM email_outbox
+                        SELECT id, message_id, recipient, body, attempts FROM email_outbox
                         WHERE status = 'pending' AND available_at <= ?
                         ORDER BY created_at, id LIMIT 1 FOR UPDATE
                         """)) {
@@ -167,16 +205,10 @@ final class EmailPipeline {
                         Savepoint deliverySavepoint = connection.setSavepoint();
                         String status;
                         try {
-                            if (!deliveryExists(connection, outboxId)) {
-                                try (PreparedStatement insert = connection.prepareStatement(
-                                        "INSERT INTO email_local_deliveries (outbox_id, delivered_at) VALUES (?, ?)")) {
-                                    setUuid(insert, 1, outboxId);
-                                    insert.setTimestamp(2, nowTimestamp());
-                                    insert.executeUpdate();
-                                }
-                            }
+                            delivery.deliver(connection, outboxId, messageId,
+                                    row.getString("recipient"), row.getString("body"));
                             status = "delivered";
-                        } catch (SQLException exception) {
+                        } catch (Exception exception) {
                             connection.rollback(deliverySavepoint);
                             status = attempts >= 5 ? "dead" : "pending";
                             audit(connection, messageId, "delivery_failed", diagnostic(exception));
@@ -314,21 +346,13 @@ final class EmailPipeline {
         }
     }
 
-    private boolean deliveryExists(Connection connection, String outboxId) throws SQLException {
-        try (PreparedStatement select = connection.prepareStatement(
-                "SELECT 1 FROM email_local_deliveries WHERE outbox_id = ?")) {
-            setUuid(select, 1, outboxId);
-            try (ResultSet result = select.executeQuery()) {
-                return result.next();
-            }
-        }
-    }
-
-    private void recordRejected(String id, String event, SQLException exception) {
+    private boolean recordRejected(String id, String event, SQLException exception) {
         try (Connection connection = connections.open()) {
             audit(connection, id, event, exception == null ? null : diagnostic(exception));
+            return true;
         } catch (SQLException ignored) {
             // Rejections remain generic even when audit storage is unavailable.
+            return false;
         }
     }
 
@@ -358,6 +382,33 @@ final class EmailPipeline {
         return value.length() <= 255 ? value : value.substring(0, 255);
     }
 
+    private void attachPublishedFile(Connection connection, UUID outboxId, String productCode) throws SQLException {
+        try (PreparedStatement insert = connection.prepareStatement("""
+                INSERT INTO email_outbox_attachments
+                (outbox_id, academic_product_file_id, filename, mime_type, size_bytes, sha256)
+                SELECT ?, f.id, f.original_name, f.mime_type, f.size_bytes, f.sha256
+                FROM academic_products p
+                JOIN academic_product_files f ON f.academic_product_id=p.id
+                WHERE p.code=? AND p.status='published' AND p.published_at IS NOT NULL
+                  AND f.is_active=TRUE AND f.is_primary=TRUE
+                  AND f.id=(SELECT f2.id FROM academic_product_files f2
+                    WHERE f2.academic_product_id=p.id AND f2.is_active=TRUE AND f2.is_primary=TRUE
+                    ORDER BY f2.version DESC,f2.id DESC LIMIT 1)
+                """)) {
+            insert.setObject(1, outboxId);
+            insert.setString(2, productCode);
+            if (insert.executeUpdate() != 1) throw new SQLException("published attachment no longer available");
+        }
+    }
+
+    private String diagnostic(Exception exception) {
+        if (exception instanceof SQLException sqlException) {
+            return diagnostic(sqlException);
+        }
+        String value = exception.getClass().getName();
+        return value.length() <= 255 ? value : value.substring(0, 255);
+    }
+
     private String truncateUtf8(String value, int maxBytes) {
         byte[] bytes = value.getBytes(StandardCharsets.UTF_8);
         if (bytes.length <= maxBytes) {
@@ -382,6 +433,11 @@ final class EmailPipeline {
     String phpJson(Object value) {
         if (value instanceof Boolean bool) {
             return bool ? "true" : "false";
+        }
+        if (value instanceof Map<?, ?> values) {
+            return "{" + values.entrySet().stream()
+                    .map(entry -> phpJson(entry.getKey().toString()) + ":" + phpJson(entry.getValue()))
+                    .collect(java.util.stream.Collectors.joining(",")) + "}";
         }
         if (value instanceof List<?> values) {
             return "[" + values.stream().map(this::phpJson).collect(java.util.stream.Collectors.joining(",")) + "]";
@@ -413,6 +469,23 @@ final class EmailPipeline {
             }
         }
         return encoded.append('"').toString();
+    }
+
+    private Object jsonValue(JsonNode value) {
+        if (value.isArray()) {
+            List<Object> items = new ArrayList<>();
+            value.forEach(item -> items.add(jsonValue(item)));
+            return items;
+        }
+        if (value.isObject()) {
+            java.util.Map<String, Object> fields = new java.util.LinkedHashMap<>();
+            value.fields().forEachRemaining(field -> fields.put(field.getKey(), jsonValue(field.getValue())));
+            return fields;
+        }
+        if (value.isTextual()) return value.textValue();
+        if (value.isBoolean()) return value.booleanValue();
+        if (value.isNull()) return null;
+        return value.numberValue();
     }
 
     private LocalDateTime now() {
