@@ -1,0 +1,95 @@
+name: inf513-proyecto1
+
+services:
+  db:
+    image: postgres:17.6-alpine3.22
+    environment:
+      POSTGRES_DB: ${P1_DB_DATABASE:?Run tools/init-env.php first}
+      POSTGRES_USER: ${P1_DB_USERNAME:?Run tools/init-env.php first}
+      POSTGRES_PASSWORD: ${P1_DB_PASSWORD:?Run tools/init-env.php first}
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    init: true
+    environment:
+      APP_NAME: INF513Project1
+      APP_ENV: local
+      APP_DEBUG: "true"
+      APP_KEY: ${P1_APP_KEY:?Run tools/init-env.php first}
+      APP_URL: http://localhost:${P1_HTTP_PORT:-8082}
+      APP_LOCALE: es
+      APP_FALLBACK_LOCALE: es
+      LOG_CHANNEL: stderr
+      LOG_LEVEL: info
+      DB_CONNECTION: pgsql
+      DB_HOST: db
+      DB_PORT: "5432"
+      DB_DATABASE: ${P1_DB_DATABASE:?Run tools/init-env.php first}
+      DB_USERNAME: ${P1_DB_USERNAME:?Run tools/init-env.php first}
+      DB_PASSWORD: ${P1_DB_PASSWORD:?Run tools/init-env.php first}
+      DB_URL: ""
+      CACHE_STORE: file
+      SESSION_DRIVER: file
+      QUEUE_CONNECTION: sync
+      MAIL_MAILER: log
+      MAIL_LOG_CHANNEL: mail_preview
+      P1_EMAIL_RECIPIENT: ${P1_EMAIL_RECIPIENT:-repository@p1.invalid}
+      P1_EMAIL_ORIGIN_DOMAINS: ${P1_EMAIL_ORIGIN_DOMAINS:-example.invalid}
+      P1_EMAIL_TRUST_KEYS: ${P1_EMAIL_TRUST_KEYS:-}
+    ports:
+      - "127.0.0.1:${P1_HTTP_PORT:-8082}:8000"
+    volumes:
+      - ./backend:/var/www/html
+      - vendor_data:/var/www/html/vendor
+      - laravel_storage:/var/www/html/storage
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "php", "-r", "exit(@file_get_contents('http://127.0.0.1:8000/api/health') === false ? 1 : 0);"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  java-api:
+    build:
+      context: .
+      dockerfile: java-backend/Dockerfile
+    environment:
+      APP_ENV: local
+      DB_HOST: db
+      DB_PORT: "5432"
+      DB_DATABASE: ${P1_DB_DATABASE:?Run tools/init-env.php first}
+      DB_USERNAME: ${P1_DB_USERNAME:?Run tools/init-env.php first}
+      DB_PASSWORD: ${P1_DB_PASSWORD:?Run tools/init-env.php first}
+      P1_EMAIL_RECIPIENT: ${P1_EMAIL_RECIPIENT:-repository@p1.invalid}
+      P1_EMAIL_ORIGIN_DOMAINS: ${P1_EMAIL_ORIGIN_DOMAINS:-example.invalid}
+      P1_EMAIL_TRUST_KEYS: ${P1_EMAIL_TRUST_KEYS:-}
+    ports:
+      - "127.0.0.1:${P1_JAVA_HTTP_PORT:-8083}:8080"
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "http://127.0.0.1:8080/health/ready"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+volumes:
+  postgres_data:
+  laravel_storage:
+  vendor_data:

@@ -1,0 +1,6 @@
+{
+    "from": "reader@example.invalid",
+    "to": "repository@p1.invalid",
+    "message_id": "<p1-help-demo-001@example.invalid>",
+    "subject": "AYUDA[]"
+}

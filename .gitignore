@@ -1,0 +1,17 @@
+.env
+.env.*
+!.env.example
+backend/.env
+backend/.env.*
+!backend/.env.example
+backend/vendor/
+backend/node_modules/
+backend/.phpunit.cache/
+backend/.phpunit.result.cache
+backend/public/storage
+backend/public/build/
+backend/bootstrap/cache/*
+!backend/bootstrap/cache/.gitignore
+**/*.sqlite*
+**/*.log
+java-backend/target/
