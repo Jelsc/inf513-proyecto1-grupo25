@@ -168,7 +168,8 @@ final class AcademicCommands {
     }
     private String updateProject(long id,JsonNode p,Connection c,EnvelopeAuthenticator.Actor a)throws SQLException,CommandParser.CommandException{
         if(p.isEmpty())throw error("parameters"); authorize(c,"research_projects",id,a);
-        validateDates(p); updateAllowed(c,"research_projects",id,p,Map.of("research_line_id","research_line_id","title","title","start_date","start_date","end_date","end_date","summary","summary"));
+        validateMergedDates(c,"research_projects",id,p);
+        updateAllowed(c,"research_projects",id,p,Map.of("research_line_id","research_line_id","title","title","start_date","start_date","end_date","end_date","summary","summary"));
         if(p.has("researchers"))replaceResearchers(c,id,p.path("researchers"));
         if(p.has("product_codes"))linkProducts(c,id,p.path("product_codes"),a);
         return "Proyecto "+id+" actualizado.";
@@ -180,7 +181,8 @@ final class AcademicCommands {
         return "Registro de extensión "+id+" creado como borrador.";
     }
     private String updateExtension(long id,JsonNode p,Connection c,EnvelopeAuthenticator.Actor a)throws SQLException,CommandParser.CommandException{
-        if(p.isEmpty())throw error("parameters");authorize(c,"extension_records",id,a);validateDates(p);
+        if(p.isEmpty())throw error("parameters");authorize(c,"extension_records",id,a);
+        validateMergedDates(c,"extension_records",id,p);
         updateAllowed(c,"extension_records",id,p,Map.of("extension_type_id","extension_type_id","title","title","organization_name","organization_name","start_date","start_date","end_date","end_date","summary","summary"));
         if(p.has("participants"))replaceParticipants(c,id,p.path("participants"));
         return "Registro de extensión "+id+" actualizado.";
@@ -215,6 +217,34 @@ final class AcademicCommands {
     private static boolean positiveInt(JsonNode n){return n.isIntegralNumber()&&n.canConvertToLong()&&n.asLong()>0;}
     private static void stringArray(JsonNode n,int min,int max,int len)throws CommandParser.CommandException{if(!n.isArray()||n.size()<min||n.size()>max)throw error("parameters");for(JsonNode v:n)if(!v.isTextual()||v.asText().isBlank()||v.asText().length()>len)throw error("parameters");}
     private static void validateDates(JsonNode p)throws CommandParser.CommandException{try{LocalDate start=p.has("start_date")?LocalDate.parse(p.path("start_date").asText()):null;LocalDate end=p.has("end_date")&&!p.path("end_date").isNull()?LocalDate.parse(p.path("end_date").asText()):null;if(start!=null&&end!=null&&end.isBefore(start))throw error("parameters");}catch(java.time.DateTimeException e){throw error("parameters");}}
+    private static void validateMergedDates(Connection c,String table,long id,JsonNode changes)
+            throws SQLException,CommandParser.CommandException {
+        LocalDate start;
+        LocalDate end;
+        try(PreparedStatement s=c.prepareStatement("SELECT start_date,end_date FROM "+table+" WHERE id=? FOR UPDATE")) {
+            s.setLong(1,id);
+            try(ResultSet r=s.executeQuery()) {
+                if(!r.next())throw error("not_found");
+                java.sql.Date storedStart=r.getDate("start_date"), storedEnd=r.getDate("end_date");
+                start=storedStart==null?null:storedStart.toLocalDate();
+                end=storedEnd==null?null:storedEnd.toLocalDate();
+            }
+        }
+        try {
+            if(changes.has("start_date")) {
+                JsonNode value=changes.path("start_date");
+                if(!value.isTextual())throw error("parameters");
+                start=LocalDate.parse(value.asText());
+            }
+            if(changes.has("end_date")) {
+                JsonNode value=changes.path("end_date");
+                if(value.isNull())end=null;
+                else if(value.isTextual())end=LocalDate.parse(value.asText());
+                else throw error("parameters");
+            }
+            if(start!=null&&end!=null&&end.isBefore(start))throw error("parameters");
+        } catch(java.time.DateTimeException e) { throw error("parameters"); }
+    }
     private static long id(String s)throws CommandParser.CommandException{if(s==null||!s.matches("[1-9][0-9]{0,8}"))throw error("parameters");return Long.parseLong(s);}
     private static String arg(List<String>a,int i)throws CommandParser.CommandException{if(i>=a.size())throw error("parameters");return a.get(i);}
     private static CommandParser.CommandException error(String code){return new CommandParser.CommandException(code);}

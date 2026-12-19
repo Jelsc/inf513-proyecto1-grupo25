@@ -35,4 +35,12 @@ class CommandRouterTest {
         assertEquals("unknown_command", assertThrows(CommandParser.CommandException.class,
                 () -> parser.parse("DELETE_ALL[]")).code());
     }
+
+    @Test
+    void returningRejectedProductsToDraftIsAdministratorOnly() throws Exception {
+        var command = parser.parse("PRODUCTO_RETORNAR_BORRADOR[\"AP-AAAAAAAAAAAAAAAAAAAAAAAAAA\"]");
+        assertEquals("forbidden", assertThrows(CommandParser.CommandException.class,
+                () -> router.execute(command, null,
+                        new EnvelopeAuthenticator.Actor(2L, "teacher", "nonce"))).code());
+    }
 }

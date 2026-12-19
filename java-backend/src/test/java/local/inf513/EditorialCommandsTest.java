@@ -109,6 +109,54 @@ class EditorialCommandsTest {
     }
 
     @Test
+    void administratorCanReturnObservedOrRejectedProductsToDraftForOwnerResubmission() throws Exception {
+        try (Connection c = source.getConnection()) {
+            c.setAutoCommit(false);
+            c.createStatement().execute("""
+                    INSERT INTO academic_products(id,code,owner_id,title,status,submitted_at,approved_at,published_at)
+                    VALUES(11,'AP-BBBBBBBBBBBBBBBBBBBBBBBBBB',1,'Observed','observed',CURRENT_TIMESTAMP,
+                    CURRENT_TIMESTAMP,CURRENT_TIMESTAMP),
+                    (12,'AP-CCCCCCCCCCCCCCCCCCCCCCCCCC',1,'Rejected','rejected',CURRENT_TIMESTAMP,
+                    CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)
+                    """);
+            assertEquals("forbidden", assertThrows(CommandParser.CommandException.class,
+                    () -> run("PRODUCTO_RETORNAR_BORRADOR", List.of(CODE), c, owner)).code());
+            assertTrue(run("PRODUCTO_RETORNAR_BORRADOR",
+                    List.of("AP-CCCCCCCCCCCCCCCCCCCCCCCCCC"), c, admin).contains("borrador"));
+            assertTrue(run("PRODUCTO_RETORNAR_BORRADOR",
+                    List.of("AP-BBBBBBBBBBBBBBBBBBBBBBBBBB"), c, admin).contains("borrador"));
+            var timestamps = c.createStatement().executeQuery("""
+                    SELECT status,submitted_at,approved_at,published_at
+                    FROM academic_products WHERE id IN (11,12) ORDER BY id
+                    """);
+            for (long id : List.of(11L, 12L)) {
+                assertTrue(timestamps.next());
+                assertEquals("draft", timestamps.getString("status"));
+                assertNull(timestamps.getTimestamp("submitted_at"));
+                assertNull(timestamps.getTimestamp("approved_at"));
+                assertNull(timestamps.getTimestamp("published_at"));
+            }
+            var history = c.createStatement().executeQuery("""
+                    SELECT from_status,to_status FROM academic_product_review_events
+                    WHERE academic_product_id IN (11,12) ORDER BY academic_product_id
+                    """);
+            assertTrue(history.next()); assertEquals("observed", history.getString(1)); assertEquals("draft", history.getString(2));
+            assertTrue(history.next()); assertEquals("rejected", history.getString(1)); assertEquals("draft", history.getString(2));
+
+            AcademicCommands academic = new AcademicCommands();
+            academic.execute("PRODUCTO_ACTUALIZAR", List.of("12", "{\"title\":\"Revised\"}"), c, owner);
+            run("PRODUCTO_ENVIAR_REVISION", List.of("AP-CCCCCCCCCCCCCCCCCCCCCCCCCC"), c, owner);
+            var resubmitted = c.createStatement().executeQuery("SELECT status FROM academic_products WHERE id=12");
+            assertTrue(resubmitted.next());
+            assertEquals("in_review", resubmitted.getString(1));
+            assertEquals("invalid_transition", assertThrows(CommandParser.CommandException.class,
+                    () -> run("PRODUCTO_RETORNAR_BORRADOR",
+                            List.of("AP-CCCCCCCCCCCCCCCCCCCCCCCCCC"), c, admin)).code());
+            c.commit();
+        }
+    }
+
+    @Test
     void fileListHidesStorageInternalsAndMutationRequiresOwnerEditableState() throws Exception {
         try (Connection c = source.getConnection()) {
             c.setAutoCommit(false);

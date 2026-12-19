@@ -51,7 +51,8 @@ final class CommandRouter {
             return academicCommands.execute(name, command.parameters(), connection, actor);
         }
         if (Set.of("PRODUCTO_ENVIAR_REVISION", "PRODUCTO_HISTORIAL", "PRODUCTO_REVISAR_COLA",
-                "PRODUCTO_OBSERVAR", "PRODUCTO_RECHAZAR", "PRODUCTO_APROBAR", "PRODUCTO_PUBLICAR",
+                "PRODUCTO_OBSERVAR", "PRODUCTO_RECHAZAR", "PRODUCTO_RETORNAR_BORRADOR",
+                "PRODUCTO_APROBAR", "PRODUCTO_PUBLICAR",
                 "ARCHIVOS_PRODUCTO", "ARCHIVO_SUBIR", "ARCHIVO_PRINCIPAL", "ARCHIVO_ARCHIVAR", "ARCHIVO_DESCARGAR").contains(name)) {
             return editorialCommands.execute(name, command.parameters(), connection, actor, attachment,
                     signedLocal, store, storedKeys);

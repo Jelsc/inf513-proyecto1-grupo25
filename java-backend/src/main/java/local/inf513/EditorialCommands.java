@@ -37,6 +37,7 @@ final class EditorialCommands {
             case "PRODUCTO_HISTORIAL" -> history(parameters, connection, actor);
             case "PRODUCTO_REVISAR_COLA" -> queue(parameters, connection, actor);
             case "PRODUCTO_OBSERVAR", "PRODUCTO_RECHAZAR" -> review(command, parameters, connection, actor);
+            case "PRODUCTO_RETORNAR_BORRADOR" -> returnToDraft(parameters, connection, actor);
             case "PRODUCTO_APROBAR", "PRODUCTO_PUBLICAR" -> approveOrPublish(command, parameters, connection, actor);
             case "ARCHIVOS_PRODUCTO" -> files(parameters, connection, actor);
             case "ARCHIVO_PRINCIPAL" -> setPrimary(parameters, connection, actor);
@@ -96,6 +97,48 @@ final class EditorialCommands {
         long id = productId(p.get(0), c);
         transition(c, id, a, "in_review", command.endsWith("OBSERVAR") ? "observed" : "rejected", p.get(1), null);
         return command.endsWith("OBSERVAR") ? "Producto observado." : "Producto rechazado.";
+    }
+
+    private String returnToDraft(List<String> p, Connection c, EnvelopeAuthenticator.Actor a)
+            throws SQLException, CommandParser.CommandException {
+        requireCount(p, 1);
+        requireRole(a, ADMIN);
+        long id = productId(p.get(0), c);
+        String from;
+        try (PreparedStatement lock = c.prepareStatement(
+                "SELECT status FROM academic_products WHERE id=? FOR UPDATE")) {
+            lock.setLong(1, id);
+            try (ResultSet r = lock.executeQuery()) {
+                if (!r.next()) throw new CommandParser.CommandException("not_found");
+                from = r.getString("status");
+                if (!Set.of("observed", "rejected").contains(from)) {
+                    throw new CommandParser.CommandException("invalid_transition");
+                }
+            }
+        }
+        try (PreparedStatement update = c.prepareStatement("""
+                UPDATE academic_products
+                SET status='draft',submitted_at=NULL,approved_at=NULL,published_at=NULL,updated_at=?
+                WHERE id=?
+                """)) {
+            update.setTimestamp(1, Timestamp.from(Instant.now()));
+            update.setLong(2, id);
+            update.executeUpdate();
+        }
+        try (PreparedStatement event = c.prepareStatement("""
+                INSERT INTO academic_product_review_events
+                (academic_product_id,actor_id,from_status,to_status,note,created_at,updated_at)
+                VALUES(?,?,?,'draft',NULL,?,?)
+                """)) {
+            Timestamp now = Timestamp.from(Instant.now());
+            event.setLong(1, id);
+            event.setLong(2, a.id());
+            event.setString(3, from);
+            event.setTimestamp(4, now);
+            event.setTimestamp(5, now);
+            event.executeUpdate();
+        }
+        return "Producto devuelto a borrador.";
     }
 
     private String approveOrPublish(String command, List<String> p, Connection c, EnvelopeAuthenticator.Actor a)

@@ -22,7 +22,6 @@ services:
     build:
       context: .
       dockerfile: java-backend/Dockerfile
-    user: "82:82"
     environment:
       APP_ENV: local
       DB_HOST: ${DB_HOST:-db}

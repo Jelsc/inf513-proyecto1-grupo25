@@ -80,20 +80,7 @@ final class SmtpEmailDeliveryTransport implements EmailDeliveryTransport {
         message.setRecipient(Message.RecipientType.TO, new InternetAddress(recipient, true));
         message.setSubject("P1 email command reply", "UTF-8");
         OutboxAttachment attachment = readAuthorizedAttachment(connection, outboxId);
-        if (attachment == null) {
-            message.setText(body, "UTF-8");
-        } else {
-            MimeBodyPart text = new MimeBodyPart();
-            text.setText(body, "UTF-8");
-            MimeBodyPart file = new MimeBodyPart();
-            file.setDataHandler(new jakarta.activation.DataHandler(
-                    new ByteArrayDataSource(attachment.bytes(), attachment.mimeType())));
-            file.setFileName(attachment.filename());
-            MimeMultipart multipart = new MimeMultipart();
-            multipart.addBodyPart(text);
-            multipart.addBodyPart(file);
-            message.setContent(multipart);
-        }
+        message.setContent(buildReplyContent(body, attachment));
         // Stable across retries: a timeout can mean accepted by the remote server.
         message.setHeader("Message-ID", "<" + outboxId + "@p1.invalid>");
         message.setHeader("X-P1-Command-Message-ID", messageId);
@@ -103,6 +90,43 @@ final class SmtpEmailDeliveryTransport implements EmailDeliveryTransport {
         } else {
             Transport.send(message, username, password);
         }
+    }
+
+    static MimeMultipart buildReplyContent(String body, String filename, String mimeType, byte[] bytes)
+            throws jakarta.mail.MessagingException {
+        return buildReplyContent(body, bytes == null ? null : new OutboxAttachment(filename, mimeType, bytes));
+    }
+
+    private static MimeMultipart buildReplyContent(String body, OutboxAttachment attachment)
+            throws jakarta.mail.MessagingException {
+        MimeBodyPart plain = new MimeBodyPart();
+        plain.setText(body, "UTF-8");
+        MimeBodyPart html = new MimeBodyPart();
+        html.setText("<!doctype html><html><body style=\"margin:0;padding:24px;"
+                + "font-family:Arial,Helvetica,sans-serif;color:#202124;line-height:1.5\">"
+                + "<pre style=\"margin:0;white-space:pre-wrap;overflow-wrap:anywhere;font:inherit\">"
+                + escapeHtml(body) + "</pre></body></html>", "UTF-8", "html");
+        html.setHeader("Content-Type", "text/html; charset=UTF-8");
+        MimeMultipart alternatives = new MimeMultipart("alternative");
+        alternatives.addBodyPart(plain);
+        alternatives.addBodyPart(html);
+        if (attachment == null) return alternatives;
+
+        MimeBodyPart bodyPart = new MimeBodyPart();
+        bodyPart.setContent(alternatives);
+        MimeBodyPart file = new MimeBodyPart();
+        file.setDataHandler(new jakarta.activation.DataHandler(
+                new ByteArrayDataSource(attachment.bytes(), attachment.mimeType())));
+        file.setFileName(attachment.filename());
+        MimeMultipart mixed = new MimeMultipart("mixed");
+        mixed.addBodyPart(bodyPart);
+        mixed.addBodyPart(file);
+        return mixed;
+    }
+
+    private static String escapeHtml(String value) {
+        return value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+                .replace("\"", "&quot;").replace("'", "&#39;");
     }
 
     private OutboxAttachment readAuthorizedAttachment(Connection c, String outboxId) throws Exception {

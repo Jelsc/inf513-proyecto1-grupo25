@@ -20,6 +20,9 @@ class CommandParserTest {
                 parser.parse("DETALLE[\"AP-AAAAAAAAAAAAAAAAAAAAAAAAAA\"]"));
         assertEquals(new CommandParser.ParsedCommand("MISPRODUCTOS", List.of()),
                 parser.parse("MISPRODUCTOS[]"));
+        assertEquals(new CommandParser.ParsedCommand("PRODUCTO_RETORNAR_BORRADOR",
+                        List.of("AP-AAAAAAAAAAAAAAAAAAAAAAAAAA")),
+                parser.parse("PRODUCTO_RETORNAR_BORRADOR[\"AP-AAAAAAAAAAAAAAAAAAAAAAAAAA\"]"));
     }
 
     @Test
