@@ -16,3 +16,4 @@ backend/bootstrap/cache/*
 **/*.log
 java-backend/target/
 java-backend/config.properties
+.codegraph/

@@ -62,6 +62,12 @@ final class SmtpEmailDeliveryTransport implements EmailDeliveryTransport {
         properties.setProperty("mail.smtp.host", host);
         properties.setProperty("mail.smtp.port", Integer.toString(port));
         properties.setProperty("mail.smtp.auth", Boolean.toString(username != null && !username.isBlank()));
+        if (!ssl && !startTls) {
+            // Never fall back to cleartext password mechanisms on an unencrypted connection.
+            properties.setProperty("mail.smtp.sasl.enable", "true");
+            properties.setProperty("mail.smtp.sasl.mechanisms", "CRAM-MD5");
+            properties.setProperty("mail.smtp.auth.mechanisms", "CRAM-MD5");
+        }
         properties.setProperty("mail.smtp.starttls.enable", Boolean.toString(startTls));
         properties.setProperty("mail.smtp.starttls.required", Boolean.toString(startTls));
         properties.setProperty("mail.smtp.ssl.enable", Boolean.toString(ssl));

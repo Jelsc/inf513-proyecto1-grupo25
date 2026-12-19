@@ -166,8 +166,7 @@ final class Rfc822EmailAdapter {
 
     private String singleAddress(Address[] addresses) throws EmailEnvelopeDecoder.EnvelopeException {
         if (addresses == null || addresses.length != 1 || !(addresses[0] instanceof InternetAddress address)
-                || address.isGroup() || address.getAddress() == null
-                || address.getPersonal() != null) {
+                || address.isGroup() || address.getAddress() == null) {
             throw new EmailEnvelopeDecoder.EnvelopeException("address");
         }
         return address.getAddress();

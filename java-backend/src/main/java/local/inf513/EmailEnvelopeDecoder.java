@@ -24,7 +24,7 @@ final class EmailEnvelopeDecoder {
     private static final Pattern EMAIL = Pattern.compile(
             "^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9.-]+$");
     private static final Pattern MESSAGE_ID = Pattern.compile(
-            "^<[A-Za-z0-9._+-]{1,100}@[A-Za-z0-9.-]{1,100}>$");
+            "^<[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]{1,100}@[A-Za-z0-9.-]{1,100}>$");
     private static final Pattern ENCODED_WORD = Pattern.compile(
             "=\\?([^?\\s]+)\\?([bBqQ])\\?([^?]*)\\?=");
     private static final Set<String> ALLOWED = Set.of(

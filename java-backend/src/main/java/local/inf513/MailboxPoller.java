@@ -51,11 +51,10 @@ final class MailboxPoller implements Runnable {
             return;
         }
 
-        // POP3 headers are sender-controlled. Requiring signed mode prevents a
-        // forged From header from acquiring an account identity or command access.
-        EmailPipeline.IngestResult result = pipeline.ingest(envelope, true);
+        // Ordinary mailbox messages are unauthenticated; the router denies private commands.
+        EmailPipeline.IngestResult result = pipeline.ingest(envelope, false);
         if ("unavailable".equals(result.resultCode())) {
-            queue.enqueue(envelope, true);
+            queue.enqueue(envelope, false);
         }
         // If this checkpoint write fails, replay is safe: the spool key and the
         // database envelope key both deduplicate retries.

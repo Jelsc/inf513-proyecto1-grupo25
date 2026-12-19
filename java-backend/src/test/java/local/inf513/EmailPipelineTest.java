@@ -186,6 +186,17 @@ class EmailPipelineTest {
     }
 
     @Test
+    void smtpDiagnosticsExposeFailureTypeButNotProviderText() throws Exception {
+        var method = EmailPipeline.class.getDeclaredMethod("diagnostic", Exception.class);
+        method.setAccessible(true);
+        var failure = new jakarta.mail.MessagingException("private provider text",
+                new java.net.SocketTimeoutException("private socket details"));
+        String diagnostic = (String) method.invoke(pipeline, failure);
+        assertTrue(diagnostic.contains("SocketTimeoutException"));
+        assertTrue(!diagnostic.contains("private"));
+    }
+
+    @Test
     void smtpTransportFailureRetriesOnlyOutboxAndDoesNotReexecuteInboundCommand() throws Exception {
         AtomicInteger deliveries = new AtomicInteger();
         EmailDeliveryTransport fakeSmtp = (connection, outboxId, messageId, recipient, body) -> {
@@ -441,22 +452,14 @@ class EmailPipelineTest {
     }
 
     @Test
-    void mailboxPollerRequiresValidSignatureAndAcknowledgesOnlyDurableMessages() throws Exception {
+    void mailboxPollerProcessesPublicMailAndDeniesPrivateCommandsWithoutIdentity() throws Exception {
         insertUser(10, "reader@example.invalid", "administrator", true);
-        insertUser(11, "attacker@example.invalid", "administrator", true);
-        String signed = signedEnvelopeAt("mailbox-valid", "AYUDA[]", 89,
-                "reader@example.invalid", java.time.Instant.now().getEpochSecond());
-        com.fasterxml.jackson.databind.JsonNode envelope = json.readTree(signed);
-        com.fasterxml.jackson.databind.JsonNode auth = envelope.path("auth");
         String raw = "From: reader@example.invalid\r\n"
                 + "To: repository@p1.invalid\r\n"
                 + "Message-ID: <mailbox-valid@example.invalid>\r\n"
-                + "Subject: AYUDA[]\r\n"
-                + "X-P1-Timestamp: " + auth.path("timestamp").asText() + "\r\n"
-                + "X-P1-Nonce: " + auth.path("nonce").asText() + "\r\n"
-                + "X-P1-Signature: " + auth.path("signature").asText() + "\r\n\r\n";
-        String spoofed = raw.replace("From: reader@example.invalid", "From: attacker@example.invalid")
-                .replace("mailbox-valid@", "mailbox-spoofed@");
+                + "Subject: AYUDA[]\r\n\r\n";
+        String spoofed = raw.replace("mailbox-valid@", "mailbox-spoofed@")
+                .replace("Subject: AYUDA[]", "Subject: USUARIOS_LISTAR[]");
         java.util.List<MailboxSource.MailboxMessage> messages = java.util.List.of(
                 new MailboxSource.MailboxMessage("uid-valid", raw.getBytes(StandardCharsets.UTF_8), null),
                 new MailboxSource.MailboxMessage("uid-spoofed", spoofed.getBytes(StandardCharsets.UTF_8), null));
@@ -474,9 +477,16 @@ class EmailPipelineTest {
 
         assertEquals(2, poller.pollOnce());
         assertEquals(0, poller.pollOnce());
-        assertEquals(1, count("email_messages"));
-        assertEquals(10, messageActorId());
-        assertTrue(hasAudit("authentication"));
+        assertEquals(2, count("email_messages"));
+        try (Connection c = source.getConnection(); Statement s = c.createStatement();
+             ResultSet rows = s.executeQuery("SELECT result_code, actor_id FROM email_messages ORDER BY result_code")) {
+            assertTrue(rows.next());
+            assertEquals("forbidden", rows.getString(1));
+            assertEquals(null, rows.getObject(2));
+            assertTrue(rows.next());
+            assertEquals("ok", rows.getString(1));
+            assertEquals(null, rows.getObject(2));
+        }
     }
 
     private String signedAttachmentEnvelope(String id, String code) throws Exception {

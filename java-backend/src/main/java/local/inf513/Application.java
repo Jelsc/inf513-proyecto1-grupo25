@@ -75,9 +75,6 @@ public final class Application {
             }
         }, 5, 10, java.util.concurrent.TimeUnit.SECONDS);
         if (config.bool("P1_POP_ENABLED", false)) {
-            if (configuredTrustKeys.isEmpty()) {
-                throw new IllegalStateException("P1_EMAIL_TRUST_KEYS is required when POP3 polling is enabled");
-            }
             Pop3MailboxSource mailboxSource = new Pop3MailboxSource(
                     config.required("P1_POP_HOST"),
                     config.integer("P1_POP_PORT", 995, 1, 65535),
@@ -97,6 +94,13 @@ public final class Application {
             mailboxWorker.scheduleWithFixedDelay(
                     new MailboxPoller(mailboxSource, mailboxUids, inboundQueue, emailPipeline),
                     0, pollInterval, java.util.concurrent.TimeUnit.SECONDS);
+            mailboxWorker.scheduleWithFixedDelay(() -> {
+                try {
+                    emailPipeline.drain(20);
+                } catch (SQLException ignored) {
+                    System.err.println("Outbox drain failed; retry will occur after the configured interval.");
+                }
+            }, pollInterval, pollInterval, java.util.concurrent.TimeUnit.SECONDS);
         }
 
         HttpServer server = HttpServer.create(new InetSocketAddress("0.0.0.0", 8080), 0);

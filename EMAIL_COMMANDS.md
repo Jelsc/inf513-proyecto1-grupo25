@@ -98,8 +98,8 @@ parameter array. Fields outside these allowlists are rejected.
 
 | Commands | Accepted fields |
 |---|---|
-| `USUARIO_CREAR` | Required `name`, `email`, `role` (`teacher` or `student`). No password, admin role, or verification flag. |
-| `USUARIO_ACTUALIZAR` | Non-empty subset of `name`, `email`, `role` (`teacher`/`student`), `is_active` (boolean). |
+| `USUARIO_CREAR` | Required `name`, `email`, `role` (`teacher` or `student`); optional `is_active` (boolean). No password, admin role, or verification flag. |
+| `USUARIO_ACTUALIZAR` | Non-empty subset of `name`, `email`, `role` (`teacher`/`student`), `is_active` (boolean), `password`. |
 | `NOTICIA_CREAR` | Required `title`, `body`; optional nullable `summary`. |
 | `NOTICIA_ACTUALIZAR` | Non-empty subset of `title`, nullable `summary`, `body`; drafts only. Publish separately. |
 | `PRODUCTO_CREAR` | Required `title`, `product_type_id`, `research_line_id`, `subject_area_id`, `authors` (1–10 strings), `career_unit`, `production_year`, `summary`, `keywords` (up to 10 strings). |

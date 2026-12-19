@@ -17,15 +17,16 @@ class Rfc822EmailAdapterTest {
     @Test
     void parsesPlainTextAndMultipartPlainBody() throws Exception {
         String plain = """
-                From: reader@example.invalid
+                From: Reader Name <reader@example.invalid>
                 To: repository@p1.invalid
-                Message-ID: <plain@example.invalid>
+                Message-ID: <plain=abc@example.invalid>
                 Subject: AYUDA[]
                 Content-Type: text/plain; charset=UTF-8
 
                 hello plain body
                 """;
         var envelope = decoder.decode(adapter.toEnvelope(plain.getBytes(StandardCharsets.UTF_8)));
+        assertEquals("reader@example.invalid", envelope.from());
         assertEquals("AYUDA[]", envelope.subject());
         assertTrue(envelope.body().contains("hello plain body"));
 

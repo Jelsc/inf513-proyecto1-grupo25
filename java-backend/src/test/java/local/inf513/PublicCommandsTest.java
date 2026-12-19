@@ -82,6 +82,24 @@ class PublicCommandsTest {
                 new CommandParser.ParsedCommand("BUSCAR", java.util.List.of("", "0"))));
         assertThrows(CommandParser.CommandException.class, () -> commands.execute(
                 new CommandParser.ParsedCommand("BUSCAR", java.util.List.of("", "1", "1899"))));
+        assertThrows(CommandParser.CommandException.class, () -> commands.execute(
+                new CommandParser.ParsedCommand("BUSCAR", java.util.List.of("", "1000"))));
+        assertThrows(CommandParser.CommandException.class, () -> commands.execute(
+                new CommandParser.ParsedCommand("BUSCAR", java.util.List.of("", "1",
+                        Integer.toString(java.time.Year.now().getValue() + 1)))));
+        assertThrows(CommandParser.CommandException.class, () -> commands.execute(
+                new CommandParser.ParsedCommand("BUSCAR", java.util.List.of("", "1", "", "1000000"))));
+    }
+
+    @Test
+    void acceptsYearBoundsIncludingCurrentYear() throws Exception {
+        String lowerBound = commands.execute(new CommandParser.ParsedCommand("BUSCAR",
+                java.util.List.of("", "1", "1900")));
+        assertTrue(lowerBound.contains("Página 1."));
+
+        String currentYear = commands.execute(new CommandParser.ParsedCommand("BUSCAR",
+                java.util.List.of("", "1", Integer.toString(java.time.Year.now().getValue()))));
+        assertTrue(currentYear.contains("Página 1."));
     }
 
     @Test

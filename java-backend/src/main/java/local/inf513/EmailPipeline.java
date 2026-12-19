@@ -405,7 +405,23 @@ final class EmailPipeline {
         if (exception instanceof SQLException sqlException) {
             return diagnostic(sqlException);
         }
-        String value = exception.getClass().getName();
+        // Preserve structured failure information, never provider text or credentials.
+        StringBuilder details = new StringBuilder(exception.getClass().getSimpleName());
+        Throwable current = exception;
+        java.util.Set<Throwable> visited = java.util.Collections.newSetFromMap(
+                new java.util.IdentityHashMap<>());
+        for (int depth = 0; current != null && depth < 6 && visited.add(current); depth++) {
+            if (current instanceof org.eclipse.angus.mail.smtp.SMTPSendFailedException smtp) {
+                details.append(":smtp=").append(smtp.getReturnCode());
+            }
+            Throwable next = current.getCause();
+            if (next == null && current instanceof jakarta.mail.MessagingException mail) {
+                next = mail.getNextException();
+            }
+            if (next != null) details.append(">").append(next.getClass().getSimpleName());
+            current = next;
+        }
+        String value = details.toString();
         return value.length() <= 255 ? value : value.substring(0, 255);
     }
 
