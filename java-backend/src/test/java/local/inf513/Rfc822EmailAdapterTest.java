@@ -1,5 +1,7 @@
 package local.inf513;
 
+import local.inf513.email.inbound.EmailEnvelopeDecoder;
+import local.inf513.email.inbound.Rfc822EmailAdapter;
 import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;

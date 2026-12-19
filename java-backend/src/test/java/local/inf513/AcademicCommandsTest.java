@@ -1,5 +1,8 @@
 package local.inf513;
 
+import local.inf513.command.AcademicCommands;
+import local.inf513.command.CommandParser;
+import local.inf513.email.inbound.EnvelopeAuthenticator;
 import org.junit.jupiter.api.Test;
 
 import java.sql.Connection;

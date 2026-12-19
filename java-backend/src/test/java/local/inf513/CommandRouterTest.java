@@ -1,5 +1,10 @@
 package local.inf513;
 
+import local.inf513.command.CommandParser;
+import local.inf513.command.CommandRouter;
+import local.inf513.command.PublicCommands;
+import local.inf513.db.ConnectionFactory;
+import local.inf513.email.inbound.EnvelopeAuthenticator;
 import org.junit.jupiter.api.Test;
 
 import java.sql.Connection;
@@ -7,7 +12,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class CommandRouterTest {
     private final CommandParser parser = new CommandParser();
-    private final PublicCommands.ConnectionFactory connections = () -> null;
+    private final ConnectionFactory connections = () -> null;
     private final CommandRouter router = new CommandRouter(new PublicCommands(connections), connections);
 
     @Test

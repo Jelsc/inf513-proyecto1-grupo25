@@ -1,5 +1,11 @@
 package local.inf513;
 
+import local.inf513.command.AcademicCommands;
+import local.inf513.command.CommandParser;
+import local.inf513.command.EditorialReviewCommands;
+import local.inf513.command.ProductFileCommands;
+import local.inf513.email.inbound.EnvelopeAuthenticator;
+import local.inf513.storage.PrivateAttachmentStore;
 import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -17,7 +23,8 @@ import static org.junit.jupiter.api.Assertions.*;
 class EditorialCommandsTest {
     @TempDir Path storageRoot;
     private JdbcDataSource source;
-    private EditorialCommands commands;
+    private EditorialReviewCommands reviewCommands;
+    private ProductFileCommands fileCommands;
     private final EnvelopeAuthenticator.Actor owner = new EnvelopeAuthenticator.Actor(1, "teacher", "nonce");
     private final EnvelopeAuthenticator.Actor other = new EnvelopeAuthenticator.Actor(2, "student", "nonce2");
     private final EnvelopeAuthenticator.Actor admin = new EnvelopeAuthenticator.Actor(3, "administrator", "nonce3");
@@ -27,7 +34,8 @@ class EditorialCommandsTest {
     void setUp() throws Exception {
         source = new JdbcDataSource();
         source.setURL("jdbc:h2:mem:editorial;MODE=PostgreSQL;DB_CLOSE_DELAY=-1");
-        commands = new EditorialCommands();
+        reviewCommands = new EditorialReviewCommands();
+        fileCommands = new ProductFileCommands();
         try (Connection c = source.getConnection(); Statement s = c.createStatement()) {
             s.execute("DROP ALL OBJECTS");
             s.execute("CREATE TABLE users(id BIGINT PRIMARY KEY,name VARCHAR(100))");
@@ -202,7 +210,7 @@ class EditorialCommandsTest {
             c.createStatement().execute("UPDATE academic_products SET status='published',published_at=CURRENT_TIMESTAMP");
             assertTrue(run("ARCHIVO_DESCARGAR", List.of(CODE), c, null).contains("referencia de archivo 20"));
             UUID outboxId = UUID.randomUUID();
-            EditorialCommands.attachDownloadReference(c, outboxId, 20);
+            ProductFileCommands.attachDownloadReference(c, outboxId, 20);
             var row = c.createStatement().executeQuery("SELECT filename,mime_type,size_bytes,sha256 FROM email_outbox_attachments");
             assertTrue(row.next());
             assertEquals("paper.pdf", row.getString(1));
@@ -213,17 +221,17 @@ class EditorialCommandsTest {
 
     @Test
     void uploadContractIsLocalSignedBoundedAndSingleFile() throws Exception {
-        var attachment = new EditorialCommands.UploadAttachment("paper.pdf", "application/pdf", new byte[]{1, 2});
-        assertSame(attachment, EditorialCommands.validateUploadAttachment(true, true, List.of(attachment)));
+        var attachment = new ProductFileCommands.UploadAttachment("paper.pdf", "application/pdf", new byte[]{1, 2});
+        assertSame(attachment, ProductFileCommands.validateUploadAttachment(true, true, List.of(attachment)));
         assertThrows(CommandParser.CommandException.class,
-                () -> EditorialCommands.validateUploadAttachment(false, true, List.of(attachment)));
+                () -> ProductFileCommands.validateUploadAttachment(false, true, List.of(attachment)));
         assertThrows(CommandParser.CommandException.class,
-                () -> EditorialCommands.validateUploadAttachment(true, false, List.of(attachment)));
+                () -> ProductFileCommands.validateUploadAttachment(true, false, List.of(attachment)));
         assertThrows(CommandParser.CommandException.class,
-                () -> EditorialCommands.validateUploadAttachment(true, true, List.of(attachment, attachment)));
+                () -> ProductFileCommands.validateUploadAttachment(true, true, List.of(attachment, attachment)));
         assertThrows(CommandParser.CommandException.class,
-                () -> EditorialCommands.validateUploadAttachment(true, true, List.of(
-                        new EditorialCommands.UploadAttachment("../private.pdf", "application/pdf", new byte[]{1}))));
+                () -> ProductFileCommands.validateUploadAttachment(true, true, List.of(
+                        new ProductFileCommands.UploadAttachment("../private.pdf", "application/pdf", new byte[]{1}))));
     }
 
     @Test
@@ -236,7 +244,7 @@ class EditorialCommandsTest {
         java.util.List<String> written = new java.util.ArrayList<>();
         try (Connection c = source.getConnection()) {
             c.setAutoCommit(false);
-            String result = commands.execute("ARCHIVO_SUBIR", List.of(CODE, "false"), c, owner,
+            String result = fileCommands.execute("ARCHIVO_SUBIR", List.of(CODE, "false"), c, owner,
                     attachment, true, store, written);
             assertTrue(result.contains("paper.pdf"));
             assertEquals(1, written.size());
@@ -259,6 +267,8 @@ class EditorialCommandsTest {
 
     private String run(String command, List<String> parameters, Connection c,
                        EnvelopeAuthenticator.Actor actor) throws Exception {
-        return commands.execute(command, parameters, c, actor);
+        return command.startsWith("ARCHIVO_") || command.equals("ARCHIVOS_PRODUCTO")
+                ? fileCommands.execute(command, parameters, c, actor)
+                : reviewCommands.execute(command, parameters, c, actor);
     }
 }

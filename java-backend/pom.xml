@@ -63,7 +63,7 @@
                 <configuration>
                     <archive>
                         <manifest>
-                            <mainClass>local.inf513.Application</mainClass>
+                            <mainClass>local.inf513.http.Application</mainClass>
                         </manifest>
                     </archive>
                 </configuration>

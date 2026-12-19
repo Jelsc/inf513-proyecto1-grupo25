@@ -1,5 +1,10 @@
 package local.inf513;
 
+import local.inf513.command.CommandParser;
+import local.inf513.command.NewsAdminCommands;
+import local.inf513.command.NewsCommands;
+import local.inf513.command.UserAdminCommands;
+import local.inf513.email.inbound.EnvelopeAuthenticator;
 import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -13,7 +18,8 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class Cu1Cu2CommandsTest {
     private JdbcDataSource source;
-    private AdminCommands admin;
+    private UserAdminCommands userAdmin;
+    private NewsAdminCommands newsAdmin;
     private NewsCommands news;
     private final EnvelopeAuthenticator.Actor administrator = new EnvelopeAuthenticator.Actor(1, "administrator", "n");
     private final EnvelopeAuthenticator.Actor teacher = new EnvelopeAuthenticator.Actor(2, "teacher", "n");
@@ -22,7 +28,8 @@ class Cu1Cu2CommandsTest {
     void setUp() throws Exception {
         source = new JdbcDataSource();
         source.setURL("jdbc:h2:mem:cu1cu2;MODE=PostgreSQL;DB_CLOSE_DELAY=-1");
-        admin = new AdminCommands();
+        userAdmin = new UserAdminCommands();
+        newsAdmin = new NewsAdminCommands();
         news = new NewsCommands();
         try (Connection c = source.getConnection(); Statement s = c.createStatement()) {
             s.execute("DROP ALL OBJECTS");
@@ -121,7 +128,9 @@ class Cu1Cu2CommandsTest {
 
     private String executeAdmin(String command, List<String> parameters, EnvelopeAuthenticator.Actor actor) throws Exception {
         try (Connection c = source.getConnection()) {
-            return admin.execute(new CommandParser.ParsedCommand(command, parameters), c, actor);
+            CommandParser.ParsedCommand parsed = new CommandParser.ParsedCommand(command, parameters);
+            return command.startsWith("NOTICIA_") || command.equals("NOTICIAS_BORRADORES")
+                    ? newsAdmin.execute(parsed, c, actor) : userAdmin.execute(parsed, c, actor);
         }
     }
 

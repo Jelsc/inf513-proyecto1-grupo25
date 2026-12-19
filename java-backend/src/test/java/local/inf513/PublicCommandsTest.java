@@ -1,5 +1,7 @@
 package local.inf513;
 
+import local.inf513.command.CommandParser;
+import local.inf513.command.PublicCommands;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.h2.jdbcx.JdbcDataSource;

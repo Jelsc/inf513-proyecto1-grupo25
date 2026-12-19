@@ -1,5 +1,8 @@
 package local.inf513;
 
+import local.inf513.email.inbound.MailboxSource;
+import local.inf513.email.inbound.Pop3MailboxSource;
+import local.inf513.email.inbound.ProcessedMailboxUids;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 

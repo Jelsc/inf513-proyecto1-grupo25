@@ -1,5 +1,10 @@
 package local.inf513;
 
+import local.inf513.command.CommandParser;
+import local.inf513.command.PublicCommands;
+import local.inf513.email.inbound.EmailEnvelopeDecoder;
+import local.inf513.email.inbound.EnvelopeAuthenticator;
+import local.inf513.email.pipeline.EmailPipeline;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 

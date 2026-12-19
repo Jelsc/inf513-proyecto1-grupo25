@@ -4,9 +4,9 @@ services:
   db:
     image: postgres:17.6-alpine3.22
     environment:
-      POSTGRES_DB: ${P1_DB_DATABASE:?Run tools/init-env.php first}
-      POSTGRES_USER: ${P1_DB_USERNAME:?Run tools/init-env.php first}
-      POSTGRES_PASSWORD: ${P1_DB_PASSWORD:?Run tools/init-env.php first}
+      POSTGRES_DB: ${DB_DATABASE:?Set DB_DATABASE in your .env file}
+      POSTGRES_USER: ${DB_USERNAME:?Set DB_USERNAME in your .env file}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in your .env file}
     ports:
       - "127.0.0.1:5432:5432"
     volumes:
@@ -26,9 +26,9 @@ services:
       APP_ENV: local
       DB_HOST: ${DB_HOST:-db}
       DB_PORT: ${DB_PORT:-5432}
-      DB_DATABASE: ${DB_DATABASE:-${P1_DB_DATABASE}}
-      DB_USERNAME: ${DB_USERNAME:-${P1_DB_USERNAME}}
-      DB_PASSWORD: ${DB_PASSWORD:-${P1_DB_PASSWORD}}
+      DB_DATABASE: ${DB_DATABASE:?Set DB_DATABASE in your .env file}
+      DB_USERNAME: ${DB_USERNAME:?Set DB_USERNAME in your .env file}
+      DB_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in your .env file}
       DB_CONNECT_TIMEOUT_SECONDS: ${DB_CONNECT_TIMEOUT_SECONDS:-10}
       DB_SOCKET_TIMEOUT_SECONDS: ${DB_SOCKET_TIMEOUT_SECONDS:-30}
       P1_EMAIL_RECIPIENT: ${P1_EMAIL_RECIPIENT:-repository@p1.invalid}

@@ -1,5 +1,6 @@
 package local.inf513;
 
+import local.inf513.command.CommandParser;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;

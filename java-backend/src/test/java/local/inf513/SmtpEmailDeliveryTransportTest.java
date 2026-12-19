@@ -1,5 +1,6 @@
 package local.inf513;
 
+import local.inf513.email.outbound.SmtpEmailDeliveryTransport;
 import jakarta.mail.internet.MimeBodyPart;
 import jakarta.mail.internet.MimeMultipart;
 import org.junit.jupiter.api.Test;

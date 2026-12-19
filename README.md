@@ -20,12 +20,14 @@ not verify mailbox ownership. See the CU-by-CU status table in
 ## Quick start
 
 Run all commands from `inf513-proyecto1/` in PowerShell with Docker Desktop running.
-The initializer generates fresh local database credentials and an application key;
-it leaves an existing `.env` unchanged and never reads the parent `.env`.
+Create `.env` from `.env.example` if you do not already have one, then edit it
+with your local values. Set `DB_DATABASE`, `DB_USERNAME`, `DB_PASSWORD`, and
+`P1_INBOUND_QUEUE_KEY` (a base64-encoded 32-byte key).
+Keep `.env` private; it is ignored by Git.
 
 ```powershell
 Test-Path -LiteralPath "."
-docker run --rm --mount "type=bind,source=$($PWD.Path),target=/workspace" -w /workspace composer:2 php tools/init-env.php
+if (-not (Test-Path -LiteralPath ".env")) { Copy-Item .env.example .env }
 docker compose -p inf513-proyecto1 -f compose.yaml --env-file .env config --quiet
 docker compose -p inf513-proyecto1 -f compose.yaml --env-file .env up -d --build --wait
 docker compose -p inf513-proyecto1 -f compose.yaml --env-file .env exec -T api php tools/migrate.php
@@ -91,7 +93,7 @@ the Java build/tests, Compose healthcheck, and database connection:
 .\tools\verify-java.ps1
 ```
 
-Port `8082` binds to loopback only. Change `P1_HTTP_PORT` in P1's `.env` if occupied.
+Port `8082` binds to loopback only. Change `P1_JAVA_HTTP_PORT` in P1's `.env` if occupied.
 No PostgreSQL host port is published. For a custom database name, retain the
 `inf513_proyecto1` prefix followed only by underscore-separated lowercase
 alphanumeric segments; the migration guard rejects other names.
