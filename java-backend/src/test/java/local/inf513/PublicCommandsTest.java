@@ -28,28 +28,36 @@ class PublicCommandsTest {
             statement.execute("""
                     CREATE TABLE academic_products (
                       id BIGINT PRIMARY KEY, code VARCHAR(30), title VARCHAR(255),
-                      production_year SMALLINT, summary VARCHAR(2000), keywords VARCHAR(2000),
+                      production_year SMALLINT, summary VARCHAR(2000),
                       status VARCHAR(20), published_at TIMESTAMP,
                       product_type_id BIGINT, research_line_id BIGINT, subject_area_id BIGINT
                     )
                     """);
             statement.execute("""
+                    CREATE TABLE persons (id BIGINT PRIMARY KEY, name VARCHAR(200))
+                    """);
+            statement.execute("""
+                    CREATE TABLE keywords (id BIGINT PRIMARY KEY, name VARCHAR(160))
+                    """);
+            statement.execute("""
                     CREATE TABLE academic_product_authors (
-                      academic_product_id BIGINT, academic_author_id BIGINT
+                      academic_product_id BIGINT, person_id BIGINT, position SMALLINT
                     )
                     """);
-            statement.execute("CREATE TABLE academic_authors (id BIGINT PRIMARY KEY, name VARCHAR(200))");
+            statement.execute("CREATE TABLE academic_product_keywords (academic_product_id BIGINT, keyword_id BIGINT)");
             statement.execute("""
                     INSERT INTO academic_products VALUES
                     (1, 'AP-AAAAAAAAAAAAAAAAAAAAAAAAAA', 'Publicación Economía', 2025,
-                     'Estudio público', '[\"economía\"]', 'published', TIMESTAMP '2025-03-01 00:00:00', 1, 2, 3),
+                     'Estudio público', 'published', TIMESTAMP '2025-03-01 00:00:00', 1, 2, 3),
                     (2, 'AP-BBBBBBBBBBBBBBBBBBBBBBBBBB', 'Borrador secreto', 2025,
-                     'No debe aparecer', '[\"economía\"]', 'draft', NULL, 1, 2, 3),
+                     'No debe aparecer', 'draft', NULL, 1, 2, 3),
                     (3, 'AP-CCCCCCCCCCCCCCCCCCCCCCCCCC', 'Otra publicación', 2024,
-                     'Resumen neutral', '[\"salud\"]', 'published', TIMESTAMP '2025-02-01 00:00:00', 2, 2, 3)
+                     'Resumen neutral', 'published', TIMESTAMP '2025-02-01 00:00:00', 2, 2, 3)
                     """);
-            statement.execute("INSERT INTO academic_authors VALUES (10, 'Ana Investigadora')");
-            statement.execute("INSERT INTO academic_product_authors VALUES (1, 10)");
+            statement.execute("INSERT INTO persons VALUES (10, 'Ana Investigadora')");
+            statement.execute("INSERT INTO academic_product_authors VALUES (1, 10, 1)");
+            statement.execute("INSERT INTO keywords VALUES (20, 'economía'), (21, 'salud')");
+            statement.execute("INSERT INTO academic_product_keywords VALUES (1,20), (2,20), (3,21)");
         }
     }
 
@@ -124,9 +132,9 @@ class PublicCommandsTest {
         try (Connection connection = source.getConnection(); PreparedStatement insert =
                      connection.prepareStatement("""
                              INSERT INTO academic_products
-                             (id, code, title, production_year, summary, keywords, status,
-                              published_at, product_type_id, research_line_id, subject_area_id)
-                             VALUES (?, ?, ?, 2025, '', '[]', 'published',
+                             (id, code, title, production_year, summary, status,
+                               published_at, product_type_id, research_line_id, subject_area_id)
+                             VALUES (?, ?, ?, 2025, '', 'published',
                                      TIMESTAMP '2025-01-01 00:00:00', 1, 1, 1)
                              """)) {
             for (int i = 0; i < 10; i++) {

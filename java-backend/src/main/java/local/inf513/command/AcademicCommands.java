@@ -54,7 +54,7 @@ public final class AcademicCommands {
     }
 
     private static final Set<String> PRODUCT_FIELDS = Set.of("title", "product_type_id", "research_line_id",
-            "subject_area_id", "authors", "career_unit", "production_year", "summary", "keywords");
+            "subject_area_id", "authors", "academic_unit_id", "production_year", "summary", "keywords");
     private static final Set<String> PROJECT_FIELDS = Set.of("research_line_id", "title", "researchers",
             "start_date", "end_date", "summary", "product_codes");
     private static final Set<String> EXTENSION_FIELDS = Set.of("extension_type_id", "title", "organization_name",
@@ -63,7 +63,7 @@ public final class AcademicCommands {
 
     private String createProduct(JsonNode p, Connection c, EnvelopeAuthenticator.Actor a) throws SQLException, CommandParser.CommandException {
         require(p, Set.of("title", "product_type_id", "research_line_id", "subject_area_id", "authors",
-                "career_unit", "production_year", "summary", "keywords"));
+                "academic_unit_id", "production_year", "summary", "keywords"));
         validateProduct(p);
         for (String key : List.of("product_type_id", "research_line_id", "subject_area_id")) {
             if (!activeTaxonomy(c, switch (key) {
@@ -76,17 +76,18 @@ public final class AcademicCommands {
         long id;
         try (PreparedStatement s = c.prepareStatement("""
                 INSERT INTO academic_products(code,owner_id,product_type_id,research_line_id,subject_area_id,title,
-                career_unit,production_year,summary,keywords,status,created_at,updated_at)
-                VALUES(?,?,?,?,?,?,?,?,?,?,'draft',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP) RETURNING id
-                """)) {
+                academic_unit_id,production_year,summary,status,created_at,updated_at)
+                VALUES(?,?,?,?,?,?,?,?,?,'draft',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)
+                """, java.sql.Statement.RETURN_GENERATED_KEYS)) {
             s.setString(1, code); s.setLong(2, a.id()); s.setLong(3, p.path("product_type_id").asLong());
             s.setLong(4, p.path("research_line_id").asLong()); s.setLong(5, p.path("subject_area_id").asLong());
-            s.setString(6, p.path("title").asText()); s.setString(7, p.path("career_unit").asText());
+            s.setString(6, p.path("title").asText()); s.setLong(7, p.path("academic_unit_id").asLong());
             s.setInt(8, p.path("production_year").asInt()); s.setString(9, p.path("summary").asText());
-            s.setString(10, p.path("keywords").toString());
-            try (ResultSet r = s.executeQuery()) { r.next(); id = r.getLong(1); }
+            s.executeUpdate();
+            try (ResultSet r = s.getGeneratedKeys()) { r.next(); id = r.getLong(1); }
         }
         replaceAuthors(c, id, p.path("authors"));
+        replaceKeywords(c, id, p.path("keywords"));
         return "Producto borrador creado: " + code + ".";
     }
 
@@ -103,9 +104,10 @@ public final class AcademicCommands {
             }
         }
         updateAllowed(c, "academic_products", id, p, Map.of("title","title","product_type_id","product_type_id",
-                "research_line_id","research_line_id","subject_area_id","subject_area_id","career_unit","career_unit",
-                "production_year","production_year","summary","summary","keywords","keywords"));
+                "research_line_id","research_line_id","subject_area_id","subject_area_id","academic_unit_id","academic_unit_id",
+                "production_year","production_year","summary","summary"));
         if (p.has("authors")) replaceAuthors(c,id,p.path("authors"));
+        if (p.has("keywords")) replaceKeywords(c,id,p.path("keywords"));
         return "Producto borrador actualizado: " + code + ".";
     }
 
@@ -183,7 +185,14 @@ public final class AcademicCommands {
     private String updateExtension(long id,JsonNode p,Connection c,EnvelopeAuthenticator.Actor a)throws SQLException,CommandParser.CommandException{
         if(p.isEmpty())throw error("parameters");authorize(c,"extension_records",id,a);
         validateMergedDates(c,"extension_records",id,p);
-        updateAllowed(c,"extension_records",id,p,Map.of("extension_type_id","extension_type_id","title","title","organization_name","organization_name","start_date","start_date","end_date","end_date","summary","summary"));
+        updateAllowed(c,"extension_records",id,p,Map.of("extension_type_id","extension_type_id","title","title","start_date","start_date","end_date","end_date","summary","summary"));
+        if (p.has("organization_name")) {
+            Long organizationId = p.path("organization_name").isNull() ? null : organizationId(c, p.path("organization_name").asText());
+            try (PreparedStatement s = c.prepareStatement(
+                    "UPDATE extension_records SET organization_id=?,updated_at=CURRENT_TIMESTAMP WHERE id=?")) {
+                s.setObject(1, organizationId); s.setLong(2, id); s.executeUpdate();
+            }
+        }
         if(p.has("participants"))replaceParticipants(c,id,p.path("participants"));
         return "Registro de extensión "+id+" actualizado.";
     }
@@ -207,10 +216,10 @@ public final class AcademicCommands {
         catch(JsonProcessingException|IllegalArgumentException e){throw error("parameters");}
     }
     private static void validateProduct(JsonNode p)throws CommandParser.CommandException{
-        for(String k:List.of("title","career_unit","summary"))if(p.has(k)&&(!p.path(k).isTextual()||p.path(k).asText().isBlank()))throw error("parameters");
-        limits(p,"title",180);limits(p,"career_unit",120);limits(p,"summary",2000);
+        for(String k:List.of("title","summary"))if(p.has(k)&&(!p.path(k).isTextual()||p.path(k).asText().isBlank()))throw error("parameters");
+        limits(p,"title",180);limits(p,"summary",2000);
         if(p.has("production_year")&&(!p.path("production_year").canConvertToInt()||p.path("production_year").asInt()<1900||p.path("production_year").asInt()>Year.now().getValue()))throw error("parameters");
-        for(String k:List.of("product_type_id","research_line_id","subject_area_id"))if(p.has(k)&&!positiveInt(p.path(k)))throw error("parameters");
+        for(String k:List.of("product_type_id","research_line_id","subject_area_id","academic_unit_id"))if(p.has(k)&&!positiveInt(p.path(k)))throw error("parameters");
         if(p.has("authors"))stringArray(p.path("authors"),1,10,100);
         if(p.has("keywords"))stringArray(p.path("keywords"),0,10,60);
     }
@@ -251,16 +260,19 @@ public final class AcademicCommands {
     private static String arg(List<String>a,int i)throws CommandParser.CommandException{if(i>=a.size())throw error("parameters");return a.get(i);}
     private static CommandParser.CommandException error(String code){return new CommandParser.CommandException(code);}
     private static boolean activeTaxonomy(Connection c,String table,long id)throws SQLException{try(PreparedStatement s=c.prepareStatement("SELECT 1 FROM "+table+" WHERE id=? AND is_active=true")){s.setLong(1,id);try(ResultSet r=s.executeQuery()){return r.next();}}}
-    private static void replaceAuthors(Connection c,long id,JsonNode names)throws SQLException{try(PreparedStatement d=c.prepareStatement("DELETE FROM academic_product_authors WHERE academic_product_id=?")){d.setLong(1,id);d.executeUpdate();}int pos=0;for(JsonNode n:names){long author;try(PreparedStatement s=c.prepareStatement("INSERT INTO academic_authors(name,created_at,updated_at) VALUES(?,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP) RETURNING id")){s.setString(1,n.asText().trim());try(ResultSet r=s.executeQuery()){r.next();author=r.getLong(1);}}try(PreparedStatement s=c.prepareStatement("INSERT INTO academic_product_authors(academic_product_id,academic_author_id,position) VALUES(?,?,?)")){s.setLong(1,id);s.setLong(2,author);s.setInt(3,++pos);s.executeUpdate();}}}
+    private static void replaceAuthors(Connection c,long id,JsonNode names)throws SQLException{try(PreparedStatement d=c.prepareStatement("DELETE FROM academic_product_authors WHERE academic_product_id=?")){d.setLong(1,id);d.executeUpdate();}int pos=0;for(JsonNode n:names){long person=personId(c,n.asText().trim());try(PreparedStatement s=c.prepareStatement("INSERT INTO academic_product_authors(academic_product_id,person_id,position) VALUES(?,?,?)")){s.setLong(1,id);s.setLong(2,person);s.setInt(3,++pos);s.executeUpdate();}}}
+    private static void replaceKeywords(Connection c,long id,JsonNode names)throws SQLException{try(PreparedStatement d=c.prepareStatement("DELETE FROM academic_product_keywords WHERE academic_product_id=?")){d.setLong(1,id);d.executeUpdate();}Set<String>seen=new HashSet<>();for(JsonNode n:names){String name=n.asText().trim();if(!seen.add(name.toLowerCase(java.util.Locale.ROOT)))continue;long keyword;try(PreparedStatement s=c.prepareStatement("INSERT INTO keywords(name) VALUES(?) ON CONFLICT (lower(btrim(name))) DO UPDATE SET name=EXCLUDED.name RETURNING id")){s.setString(1,name);try(ResultSet r=s.executeQuery()){r.next();keyword=r.getLong(1);}}try(PreparedStatement s=c.prepareStatement("INSERT INTO academic_product_keywords(academic_product_id,keyword_id) VALUES(?,?)")){s.setLong(1,id);s.setLong(2,keyword);s.executeUpdate();}}}
+    private static long personId(Connection c,String name)throws SQLException{try(PreparedStatement s=c.prepareStatement("INSERT INTO persons(name) VALUES(?)",java.sql.Statement.RETURN_GENERATED_KEYS)){s.setString(1,name);s.executeUpdate();try(ResultSet r=s.getGeneratedKeys()){r.next();return r.getLong(1);}}}
+    private static long organizationId(Connection c,String name)throws SQLException{try(PreparedStatement s=c.prepareStatement("INSERT INTO organizations(name) VALUES(?) ON CONFLICT(name) DO UPDATE SET name=EXCLUDED.name RETURNING id")){s.setString(1,name);try(ResultSet r=s.executeQuery()){r.next();return r.getLong(1);}}}
     private static long insertRecord(Connection c,String table,long value,long owner,JsonNode p)throws SQLException,CommandParser.CommandException{
         boolean project=table.equals("research_projects");
         if(!activeTaxonomy(c,project?"research_lines":"extension_types",value))throw error("parameters");
-        String fields=project?"research_line_id,title,start_date,end_date,summary":"extension_type_id,title,organization_name,start_date,end_date,summary";
-        String insert="INSERT INTO "+table+"(owner_id,"+fields+",status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,'draft',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP) RETURNING id";
+        String fields=project?"research_line_id,title,start_date,end_date,summary":"extension_type_id,title,organization_id,start_date,end_date,summary";
+        String insert="INSERT INTO "+table+"(owner_id,"+fields+",status,created_at,updated_at) VALUES("+(project?"?,?,?,?,?,?":"?,?,?,?,?,?,?")+",'draft',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP) RETURNING id";
         try(PreparedStatement s=c.prepareStatement(insert)){
             s.setLong(1,owner);s.setLong(2,value);s.setString(3,p.path("title").asText());
             int i=4;
-            if(!project)s.setObject(i++,p.hasNonNull("organization_name")?p.path("organization_name").asText():null);
+            if(!project)s.setObject(i++,p.hasNonNull("organization_name")?organizationId(c,p.path("organization_name").asText()):null);
             s.setObject(i++,p.hasNonNull("start_date")?p.path("start_date").asText():null);
             s.setObject(i++,p.hasNonNull("end_date")?p.path("end_date").asText():null);
             s.setString(i,p.path("summary").asText());
@@ -269,8 +281,8 @@ public final class AcademicCommands {
     }
     private static void authorize(Connection c,String table,long id,EnvelopeAuthenticator.Actor a)throws SQLException,CommandParser.CommandException{try(PreparedStatement s=c.prepareStatement("SELECT owner_id FROM "+table+" WHERE id=?")){s.setLong(1,id);try(ResultSet r=s.executeQuery()){if(!r.next())throw error("not_found");if(r.getLong(1)!=a.id()&&!"administrator".equals(a.role()))throw error("forbidden");}}}
     private static void updateAllowed(Connection c,String table,long id,JsonNode p,Map<String,String> allowed)throws SQLException{List<String> sets=new ArrayList<>();List<Object> values=new ArrayList<>();p.fieldNames().forEachRemaining(k->{if(allowed.containsKey(k)){sets.add(k+"=?");JsonNode v=p.path(k);values.add(k.equals("keywords")?v.toString():v.isNull()?null:v.isIntegralNumber()?v.asLong():v.asText());}});if(sets.isEmpty())return;sets.add("updated_at=CURRENT_TIMESTAMP");try(PreparedStatement s=c.prepareStatement("UPDATE "+table+" SET "+String.join(",",sets)+" WHERE id=?")){int i=1;for(Object v:values)s.setObject(i++,v);s.setLong(i,id);s.executeUpdate();}}
-    private static void replaceResearchers(Connection c,long id,JsonNode v)throws SQLException,CommandParser.CommandException{if(!v.isArray()||v.size()<1||v.size()>10)throw error("parameters");try(PreparedStatement s=c.prepareStatement("DELETE FROM research_project_researchers WHERE research_project_id=?")){s.setLong(1,id);s.executeUpdate();}int p=0;for(JsonNode n:v){if(!n.isObject()||n.hasNonNull("extra")||!n.path("name").isTextual())throw error("parameters");long rid;try(PreparedStatement s=c.prepareStatement("INSERT INTO researchers(name,career_unit,created_at,updated_at) VALUES(?,?,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP) RETURNING id")){s.setString(1,n.path("name").asText());s.setObject(2,n.has("career_unit")?n.path("career_unit").asText():null);try(ResultSet r=s.executeQuery()){r.next();rid=r.getLong(1);}}try(PreparedStatement s=c.prepareStatement("INSERT INTO research_project_researchers(research_project_id,researcher_id,position) VALUES(?,?,?)")){s.setLong(1,id);s.setLong(2,rid);s.setInt(3,++p);s.executeUpdate();}}}
-    private static void replaceParticipants(Connection c,long id,JsonNode v)throws SQLException,CommandParser.CommandException{stringArray(v,0,15,100);try(PreparedStatement s=c.prepareStatement("DELETE FROM extension_record_participants WHERE extension_record_id=?")){s.setLong(1,id);s.executeUpdate();}int p=0;for(JsonNode n:v){long pid;try(PreparedStatement s=c.prepareStatement("INSERT INTO extension_participants(name,created_at,updated_at) VALUES(?,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP) RETURNING id")){s.setString(1,n.asText());try(ResultSet r=s.executeQuery()){r.next();pid=r.getLong(1);}}try(PreparedStatement s=c.prepareStatement("INSERT INTO extension_record_participants(extension_record_id,extension_participant_id,position) VALUES(?,?,?)")){s.setLong(1,id);s.setLong(2,pid);s.setInt(3,++p);s.executeUpdate();}}}
+    private static void replaceResearchers(Connection c,long id,JsonNode v)throws SQLException,CommandParser.CommandException{if(!v.isArray()||v.size()<1||v.size()>10)throw error("parameters");try(PreparedStatement s=c.prepareStatement("DELETE FROM research_project_researchers WHERE research_project_id=?")){s.setLong(1,id);s.executeUpdate();}int p=0;for(JsonNode n:v){if(!n.isObject()||n.hasNonNull("extra")||!n.path("name").isTextual())throw error("parameters");long person=personId(c,n.path("name").asText().trim());try(PreparedStatement s=c.prepareStatement("INSERT INTO research_project_researchers(research_project_id,person_id,position) VALUES(?,?,?)")){s.setLong(1,id);s.setLong(2,person);s.setInt(3,++p);s.executeUpdate();}}}
+    private static void replaceParticipants(Connection c,long id,JsonNode v)throws SQLException,CommandParser.CommandException{stringArray(v,0,15,100);try(PreparedStatement s=c.prepareStatement("DELETE FROM extension_record_participants WHERE extension_record_id=?")){s.setLong(1,id);s.executeUpdate();}int p=0;for(JsonNode n:v){long person=personId(c,n.asText().trim());try(PreparedStatement s=c.prepareStatement("INSERT INTO extension_record_participants(extension_record_id,person_id,position) VALUES(?,?,?)")){s.setLong(1,id);s.setLong(2,person);s.setInt(3,++p);s.executeUpdate();}}}
     private static void linkProducts(Connection c,long id,JsonNode codes,EnvelopeAuthenticator.Actor a)throws SQLException,CommandParser.CommandException{if(!codes.isArray()||codes.size()>10)throw error("parameters");try(PreparedStatement d=c.prepareStatement("DELETE FROM research_project_products WHERE research_project_id=?")){d.setLong(1,id);d.executeUpdate();}Set<String>seen=new HashSet<>();for(JsonNode code:codes){if(!code.isTextual()||!code.asText().matches("AP-[A-Z0-9]{26}")||!seen.add(code.asText()))throw error("parameters");try(PreparedStatement q=c.prepareStatement("SELECT id,owner_id FROM academic_products WHERE code=?")){q.setString(1,code.asText());try(ResultSet r=q.executeQuery()){if(!r.next()||r.getLong("owner_id")!=a.id()&&!"administrator".equals(a.role()))throw error("parameters");try(PreparedStatement s=c.prepareStatement("INSERT INTO research_project_products(research_project_id,academic_product_id) VALUES(?,?)")){s.setLong(1,id);s.setLong(2,r.getLong("id"));s.executeUpdate();}}}}}
     private record Taxonomy(String table,boolean productType){}
 }

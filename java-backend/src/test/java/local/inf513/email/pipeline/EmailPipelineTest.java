@@ -50,10 +50,12 @@ class EmailPipelineTest {
             statement.execute("DROP ALL OBJECTS");
             statement.execute("CREATE TABLE email_admission (id INTEGER PRIMARY KEY)");
             statement.execute("INSERT INTO email_admission VALUES (1)");
+            statement.execute("CREATE TABLE roles (id SMALLINT PRIMARY KEY, name VARCHAR(32) UNIQUE)");
+            statement.execute("INSERT INTO roles VALUES (1,'administrator'),(2,'teacher'),(3,'student'),(4,'visitor')");
             statement.execute("""
                     CREATE TABLE users (
                       id BIGINT PRIMARY KEY, email VARCHAR(254) UNIQUE,
-                      role VARCHAR(32), is_active BOOLEAN
+                      role_id SMALLINT, is_active BOOLEAN
                     )
                     """);
             statement.execute("""
@@ -528,7 +530,7 @@ class EmailPipelineTest {
     private void insertUser(long id, String email, String role, boolean active) throws Exception {
         try (Connection connection = source.getConnection();
              PreparedStatement insert = connection.prepareStatement(
-                     "INSERT INTO users (id, email, role, is_active) VALUES (?, ?, ?, ?)")) {
+                     "INSERT INTO users (id, email, role_id, is_active) VALUES (?, ?, (SELECT id FROM roles WHERE name = ?), ?)")) {
             insert.setLong(1, id);
             insert.setString(2, email);
             insert.setString(3, role);

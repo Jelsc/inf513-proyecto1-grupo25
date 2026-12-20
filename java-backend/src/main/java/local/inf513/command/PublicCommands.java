@@ -79,10 +79,10 @@ public final class PublicCommands {
         }
         try (PreparedStatement statement = connection.prepareStatement("""
                 SELECT p.code, p.title, p.production_year, p.summary,
-                       COALESCE(STRING_AGG(a.name, ', ' ORDER BY a.name), '') AS authors
+                       COALESCE(STRING_AGG(a.name, ', ' ORDER BY pa.position), '') AS authors
                 FROM academic_products p
                 LEFT JOIN academic_product_authors pa ON pa.academic_product_id = p.id
-                LEFT JOIN academic_authors a ON a.id = pa.academic_author_id
+                 LEFT JOIN persons a ON a.id = pa.person_id
                 WHERE p.code = ? AND p.status = 'published'
                 GROUP BY p.id, p.code, p.title, p.production_year, p.summary
                 """)) {
@@ -115,9 +115,12 @@ public final class PublicCommands {
         if (!text.isEmpty()) {
             where.append("""
                      AND (LOWER(p.title) LIKE ? OR LOWER(p.code) LIKE ?
-                     OR LOWER(p.summary) LIKE ? OR LOWER(CAST(p.keywords AS TEXT)) LIKE ?
+                     OR LOWER(p.summary) LIKE ?
+                     OR EXISTS (SELECT 1 FROM academic_product_keywords apk
+                       JOIN keywords k ON k.id = apk.keyword_id
+                       WHERE apk.academic_product_id = p.id AND LOWER(k.name) LIKE ?)
                      OR EXISTS (SELECT 1 FROM academic_product_authors pa
-                       JOIN academic_authors a ON a.id = pa.academic_author_id
+                       JOIN persons a ON a.id = pa.person_id
                        WHERE pa.academic_product_id = p.id AND LOWER(a.name) LIKE ?))
                     """);
             String term = "%" + text.toLowerCase(java.util.Locale.ROOT) + "%";

@@ -39,7 +39,7 @@ class AcademicCommandsTest {
         CommandParser.CommandException error = assertThrows(CommandParser.CommandException.class,
                 () -> commands.execute("PRODUCTO_CREAR",
                         List.of("{\"title\":\"T\",\"product_type_id\":1,\"research_line_id\":1,\"subject_area_id\":1,"
-                                + "\"authors\":[\"A\"],\"career_unit\":\"U\",\"production_year\":2026,"
+                                + "\"authors\":[\"A\"],\"academic_unit_id\":1,\"production_year\":2026,"
                                 + "\"summary\":\"S\",\"keywords\":[],\"owner_id\":1}"),
                         noDatabase(), teacher));
         assertEquals("parameters", error.code());

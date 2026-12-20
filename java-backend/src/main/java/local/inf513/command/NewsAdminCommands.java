@@ -27,9 +27,9 @@ public final class NewsAdminCommands {
         List<String> p = command.parameters();
         return switch (command.command()) {
             case "NOTICIAS_BORRADORES" -> listDrafts(connection);
-            case "NOTICIA_CREAR" -> createNews(p, connection);
-            case "NOTICIA_ACTUALIZAR" -> updateNews(p, connection);
-            case "NOTICIA_PUBLICAR" -> publishNews(p, connection);
+            case "NOTICIA_CREAR" -> createNews(p, connection, actor);
+            case "NOTICIA_ACTUALIZAR" -> updateNews(p, connection, actor);
+            case "NOTICIA_PUBLICAR" -> publishNews(p, connection, actor);
             default -> throw new CommandParser.CommandException("unknown_command");
         };
     }
@@ -46,7 +46,7 @@ public final class NewsAdminCommands {
         return String.join("\n", lines);
     }
 
-    private String createNews(List<String> p, Connection c)
+    private String createNews(List<String> p, Connection c, EnvelopeAuthenticator.Actor actor)
             throws CommandParser.CommandException, SQLException {
         CommandSqlSupport.requireCount(p, 1);
         JsonNode d = CommandSqlSupport.object(p.get(0), NEWS_FIELDS);
@@ -56,16 +56,17 @@ public final class NewsAdminCommands {
         String slug = uniqueSlug(c, slug(title), null);
         Timestamp now = Timestamp.from(Instant.now());
         try (PreparedStatement s = c.prepareStatement("""
-                INSERT INTO news (title, slug, summary, body, status, published_at, created_at, updated_at)
-                VALUES (?, ?, ?, ?, 'draft', NULL, ?, ?)
+                INSERT INTO news (created_by_id, title, slug, summary, body, status, published_at, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, 'draft', NULL, ?, ?)
                 """)) {
-            s.setString(1, title); s.setString(2, slug); s.setString(3, summary); s.setString(4, body);
-            s.setTimestamp(5, now); s.setTimestamp(6, now); s.executeUpdate();
+            s.setLong(1, actor.id()); s.setString(2, title); s.setString(3, slug);
+            s.setString(4, summary); s.setString(5, body);
+            s.setTimestamp(6, now); s.setTimestamp(7, now); s.executeUpdate();
         }
         return "Noticia creada como borrador: " + slug;
     }
 
-    private String updateNews(List<String> p, Connection c)
+    private String updateNews(List<String> p, Connection c, EnvelopeAuthenticator.Actor actor)
             throws CommandParser.CommandException, SQLException {
         CommandSqlSupport.requireCount(p, 2);
         long id = CommandSqlSupport.id(p.get(0));
@@ -80,6 +81,7 @@ public final class NewsAdminCommands {
         }
         if (d.has("summary")) CommandSqlSupport.addText(d, "summary", 300, sets, values);
         if (d.has("body")) CommandSqlSupport.addText(d, "body", 50000, sets, values);
+        sets.add("updated_by_id = ?"); values.add(actor.id());
         sets.add("updated_at = ?"); values.add(Timestamp.from(Instant.now())); values.add(id);
         try (PreparedStatement s = c.prepareStatement("UPDATE news SET " + String.join(", ", sets) + " WHERE id = ?")) {
             CommandSqlSupport.bind(s, values);
@@ -88,16 +90,18 @@ public final class NewsAdminCommands {
         return selectedNews(c, id);
     }
 
-    private String publishNews(List<String> p, Connection c)
+    private String publishNews(List<String> p, Connection c, EnvelopeAuthenticator.Actor actor)
             throws CommandParser.CommandException, SQLException {
         CommandSqlSupport.requireCount(p, 1);
         long id = CommandSqlSupport.id(p.get(0));
         Timestamp now = Timestamp.from(Instant.now());
         try (PreparedStatement s = c.prepareStatement("""
-                UPDATE news SET status = 'published', published_at = ?, updated_at = ?
+                UPDATE news SET status = 'published', published_at = ?, published_by_id = ?,
+                                updated_by_id = ?, updated_at = ?
                 WHERE id = ? AND status <> 'published'
                 """)) {
-            s.setTimestamp(1, now); s.setTimestamp(2, now); s.setLong(3, id);
+            s.setTimestamp(1, now); s.setLong(2, actor.id()); s.setLong(3, actor.id());
+            s.setTimestamp(4, now); s.setLong(5, id);
             if (s.executeUpdate() == 0 && !exists(c, id)) CommandSqlSupport.notFound();
         }
         return selectedNews(c, id);

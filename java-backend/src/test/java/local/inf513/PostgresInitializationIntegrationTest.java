@@ -37,7 +37,7 @@ class PostgresInitializationIntegrationTest {
                     WHERE table_schema='public' AND table_type='BASE TABLE'
                     """)) {
                 assertTrue(result.next());
-                assertEquals(35, result.getInt(1));
+                assertEquals(40, result.getInt(1));
             }
             try (var result = statement.executeQuery("SELECT COUNT(*) FROM product_types")) {
                 assertTrue(result.next());
@@ -51,16 +51,24 @@ class PostgresInitializationIntegrationTest {
                 assertTrue(result.next());
                 assertEquals(6, result.getInt(1));
             }
-            try (var result = statement.executeQuery("SELECT COUNT(*) FROM migrations")) {
+            try (var result = statement.executeQuery("SELECT COUNT(*) FROM navigation_item_roles")) {
                 assertTrue(result.next());
                 assertEquals(13, result.getInt(1));
+            }
+            try (var result = statement.executeQuery("SELECT COUNT(*) FROM roles")) {
+                assertTrue(result.next());
+                assertEquals(4, result.getInt(1));
+            }
+            try (var result = statement.executeQuery("SELECT COUNT(*) FROM migrations")) {
+                assertTrue(result.next());
+                assertEquals(0, result.getInt(1), "The consolidated schema does not claim legacy migrations ran");
             }
             try (var result = statement.executeQuery("""
                     SELECT COUNT(*) FROM pg_constraint
                     WHERE connamespace='public'::regnamespace AND contype='f'
                     """)) {
                 assertTrue(result.next());
-                assertEquals(27, result.getInt(1));
+                assertEquals(47, result.getInt(1));
             }
             try (var result = statement.executeQuery("""
                     SELECT COUNT(*) FROM pg_indexes
@@ -83,16 +91,107 @@ class PostgresInitializationIntegrationTest {
                 assertEquals(0, result.getInt(1), "Bootstrap must not create a default account");
             }
 
-            long userId;
-            try (var insert = connection.prepareStatement("""
-                    INSERT INTO users(name,email,password,role,is_active,created_at,updated_at)
-                    VALUES('Disposable test','java-test@example.invalid','$2a$10$fixture','administrator',TRUE,NOW(),NOW())
-                    RETURNING id
-                    """);
+            long personId;
+            try (var insert = connection.prepareStatement(
+                    "INSERT INTO persons(name) VALUES('Disposable test') RETURNING id");
                  var result = insert.executeQuery()) {
                 assertTrue(result.next());
-                userId = result.getLong(1);
+                personId = result.getLong(1);
             }
+            long userId;
+            try (var insert = connection.prepareStatement("""
+                    INSERT INTO users(person_id,email,password,role_id,is_active,created_at,updated_at)
+                    VALUES(?, 'java-test@example.invalid','$2a$10$fixture',
+                           (SELECT id FROM roles WHERE name='administrator'),TRUE,NOW(),NOW())
+                    RETURNING id
+                    """)) {
+                insert.setLong(1, personId);
+                try (var result = insert.executeQuery()) {
+                    assertTrue(result.next());
+                    userId = result.getLong(1);
+                }
+            }
+            long unitId;
+            try (var result = statement.executeQuery(
+                    "INSERT INTO academic_units(name) VALUES('Integration unit') RETURNING id")) {
+                assertTrue(result.next());
+                unitId = result.getLong(1);
+            }
+            long lineId;
+            try (var result = statement.executeQuery(
+                    "INSERT INTO research_lines(name) VALUES('Integration line') RETURNING id")) {
+                assertTrue(result.next());
+                lineId = result.getLong(1);
+            }
+            long subjectId;
+            try (var result = statement.executeQuery(
+                    "INSERT INTO subject_areas(name) VALUES('Integration subject') RETURNING id")) {
+                assertTrue(result.next());
+                subjectId = result.getLong(1);
+            }
+            long productId;
+            try (var insert = connection.prepareStatement("""
+                    INSERT INTO academic_products
+                    (code,owner_id,product_type_id,research_line_id,subject_area_id,title,academic_unit_id,
+                     production_year,summary)
+                    VALUES('AP-ABCDEFGHIJKLMNOPQRSTUVWXY1',?,?,?,?,'Integration product',?,2026,'summary')
+                    RETURNING id
+                    """)) {
+                insert.setLong(1, userId);
+                insert.setLong(2, 1);
+                insert.setLong(3, lineId);
+                insert.setLong(4, subjectId);
+                insert.setLong(5, unitId);
+                try (var result = insert.executeQuery()) {
+                    assertTrue(result.next());
+                    productId = result.getLong(1);
+                }
+            }
+            statement.executeUpdate("INSERT INTO academic_product_authors VALUES("
+                    + productId + "," + personId + ",0)");
+            try (var result = statement.executeQuery("""
+                    SELECT p.academic_unit_id, a.person_id
+                    FROM academic_products p JOIN academic_product_authors a ON a.academic_product_id=p.id
+                    WHERE p.id=
+                    """ + productId)) {
+                assertTrue(result.next());
+                assertEquals(unitId, result.getLong(1));
+                assertEquals(personId, result.getLong(2));
+            }
+            long projectId;
+            try (var insert = connection.prepareStatement("""
+                    INSERT INTO research_projects(owner_id,research_line_id,title,summary)
+                    VALUES(?,?, 'Integration project', 'summary') RETURNING id
+                    """)) {
+                insert.setLong(1, userId);
+                insert.setLong(2, lineId);
+                try (var result = insert.executeQuery()) {
+                    assertTrue(result.next());
+                    projectId = result.getLong(1);
+                }
+            }
+            statement.executeUpdate("INSERT INTO research_project_researchers VALUES("
+                    + projectId + "," + personId + ",0)");
+            long organizationId;
+            try (var result = statement.executeQuery(
+                    "INSERT INTO organizations(name) VALUES('Integration organization') RETURNING id")) {
+                assertTrue(result.next());
+                organizationId = result.getLong(1);
+            }
+            long extensionId;
+            try (var insert = connection.prepareStatement("""
+                    INSERT INTO extension_records(owner_id,extension_type_id,title,organization_id,summary)
+                    VALUES(?,1,'Integration extension',?,'summary') RETURNING id
+                    """)) {
+                insert.setLong(1, userId);
+                insert.setLong(2, organizationId);
+                try (var result = insert.executeQuery()) {
+                    assertTrue(result.next());
+                    extensionId = result.getLong(1);
+                }
+            }
+            statement.executeUpdate("INSERT INTO extension_record_participants VALUES("
+                    + extensionId + "," + personId + ",0)");
             UUID eventId = UUID.randomUUID();
             try (var insert = connection.prepareStatement("""
                     INSERT INTO repository_metric_events
@@ -108,11 +207,24 @@ class PostgresInitializationIntegrationTest {
                 assertTrue(result.next());
                 assertEquals(1, result.getLong(1));
             }
+            assertThrows(SQLException.class, () -> statement.executeUpdate(
+                    "INSERT INTO repository_metrics(metric_key,count) VALUES('negative.metric',-1)"));
+            assertThrows(SQLException.class, () -> statement.executeUpdate(
+                    "INSERT INTO email_admission(id) VALUES(2)"));
+            assertThrows(SQLException.class, () -> statement.executeUpdate(
+                    "INSERT INTO keywords(name) VALUES('   ')"));
+            statement.executeUpdate("INSERT INTO keywords(name) VALUES('Normalized Term')");
+            assertThrows(SQLException.class, () -> statement.executeUpdate(
+                    "INSERT INTO keywords(name) VALUES(' normalized term ')"));
+            assertThrows(SQLException.class, () -> statement.executeUpdate("""
+                    INSERT INTO news(created_by_id,title,slug,summary,body,status)
+                    VALUES(?, 'Invalid publication', 'invalid-publication', 'summary', 'body', 'published')
+                    """.replace("?", Long.toString(userId))));
             assertThrows(SQLException.class, () -> statement.executeUpdate("""
                     INSERT INTO academic_products
-                    (code,owner_id,product_type_id,research_line_id,subject_area_id,title,career_unit,
-                     production_year,summary,keywords,status)
-                    VALUES('ORPHAN',-77,1,1,1,'bad','bad',2026,'bad','[]','draft')
+                    (code,owner_id,product_type_id,research_line_id,subject_area_id,title,academic_unit_id,
+                     production_year,summary,status)
+                    VALUES('ORPHAN',-77,1,1,1,'bad',1,2026,'bad','draft')
                     """));
         }
 

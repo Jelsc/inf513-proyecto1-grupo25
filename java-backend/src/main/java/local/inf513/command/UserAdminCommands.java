@@ -43,8 +43,9 @@ public final class UserAdminCommands {
         List<String> lines = new ArrayList<>();
         lines.add("Usuarios (máximo 20):");
         try (PreparedStatement s = c.prepareStatement("""
-                SELECT id, name, email, role, is_active, created_at
-                FROM users ORDER BY name LIMIT 20
+                SELECT u.id, p.name, u.email, r.name AS role, u.is_active, u.created_at
+                FROM users u JOIN persons p ON p.id = u.person_id
+                JOIN roles r ON r.id = u.role_id ORDER BY p.name LIMIT 20
                 """); ResultSet r = s.executeQuery()) {
             while (r.next()) lines.add(userLine(r));
         }
@@ -55,7 +56,7 @@ public final class UserAdminCommands {
             throws CommandParser.CommandException, SQLException {
         CommandSqlSupport.requireCount(p, 1);
         JsonNode data = CommandSqlSupport.object(p.get(0), ACCOUNT_FIELDS);
-        String name = CommandSqlSupport.requiredText(data, "name", 255);
+        String name = CommandSqlSupport.requiredText(data, "name", 200);
         String email = CommandSqlSupport.requiredText(data, "email", 255).toLowerCase(java.util.Locale.ROOT);
         if (!email.matches("[^\\s@]+@[^\\s@]+\\.[^\\s@]+")) CommandSqlSupport.invalid();
         String role = CommandSqlSupport.requiredText(data, "role", 32);
@@ -63,19 +64,29 @@ public final class UserAdminCommands {
         boolean active = booleanValue(data, "is_active", true);
         String password = randomPasswordHash();
         Timestamp now = Timestamp.from(Instant.now());
+        long personId;
+        try (PreparedStatement s = c.prepareStatement(
+                "INSERT INTO persons(name) VALUES (?)", java.sql.Statement.RETURN_GENERATED_KEYS)) {
+            s.setString(1, name);
+            s.executeUpdate();
+            try (ResultSet r = s.getGeneratedKeys()) { r.next(); personId = r.getLong(1); }
+        }
         try (PreparedStatement s = c.prepareStatement("""
-                INSERT INTO users (name, email, password, role, is_active, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO users (person_id, email, password, role_id, is_active, created_at, updated_at)
+                VALUES (?, ?, ?, (SELECT id FROM roles WHERE name = ?), ?, ?, ?)
                 """)) {
-            s.setString(1, name); s.setString(2, email); s.setString(3, password);
+            s.setLong(1, personId); s.setString(2, email); s.setString(3, password);
             s.setString(4, role); s.setBoolean(5, active); s.setTimestamp(6, now); s.setTimestamp(7, now);
             s.executeUpdate();
         } catch (SQLException e) {
             if ("23505".equals(e.getSQLState())) CommandSqlSupport.invalid();
             throw e;
         }
-        try (PreparedStatement s = c.prepareStatement(
-                "SELECT id, name, email, role, is_active, created_at FROM users WHERE email = ?")) {
+        try (PreparedStatement s = c.prepareStatement("""
+                SELECT u.id, p.name, u.email, r.name AS role, u.is_active, u.created_at
+                FROM users u JOIN persons p ON p.id = u.person_id
+                JOIN roles r ON r.id = u.role_id WHERE u.email = ?
+                """)) {
             s.setString(1, email);
             try (ResultSet r = s.executeQuery()) {
                 r.next();
@@ -92,7 +103,14 @@ public final class UserAdminCommands {
         if (data.size() == 0) CommandSqlSupport.invalid();
         List<String> sets = new ArrayList<>();
         List<Object> values = new ArrayList<>();
-        if (data.has("name")) CommandSqlSupport.addText(data, "name", 255, sets, values);
+        if (data.has("name")) {
+            String name = CommandSqlSupport.requiredText(data, "name", 200);
+            try (PreparedStatement person = c.prepareStatement(
+                    "UPDATE persons SET name = ? WHERE id = (SELECT person_id FROM users WHERE id = ?)")) {
+                person.setString(1, name); person.setLong(2, id);
+                if (person.executeUpdate() != 1) CommandSqlSupport.notFound();
+            }
+        }
         if (data.has("email")) {
             String email = CommandSqlSupport.requiredText(data, "email", 255).toLowerCase(java.util.Locale.ROOT);
             if (!email.matches("[^\\s@]+@[^\\s@]+\\.[^\\s@]+")) CommandSqlSupport.invalid();
@@ -101,7 +119,7 @@ public final class UserAdminCommands {
         if (data.has("role")) {
             String role = CommandSqlSupport.requiredText(data, "role", 32);
             if (!Set.of("teacher", "student").contains(role)) CommandSqlSupport.invalid();
-            sets.add("role = ?"); values.add(role);
+            sets.add("role_id = (SELECT id FROM roles WHERE name = ?)"); values.add(role);
         }
         if (data.has("is_active")) { sets.add("is_active = ?"); values.add(booleanValue(data, "is_active", false)); }
         if (data.has("password")) {
@@ -130,8 +148,11 @@ public final class UserAdminCommands {
     }
 
     private String selectedUser(Connection c, long id) throws SQLException {
-        try (PreparedStatement s = c.prepareStatement(
-                "SELECT id, name, email, role, is_active, created_at FROM users WHERE id = ?")) {
+        try (PreparedStatement s = c.prepareStatement("""
+                SELECT u.id, p.name, u.email, r.name AS role, u.is_active, u.created_at
+                FROM users u JOIN persons p ON p.id = u.person_id
+                JOIN roles r ON r.id = u.role_id WHERE u.id = ?
+                """)) {
             s.setLong(1, id); try (ResultSet r = s.executeQuery()) { r.next(); return "Usuario: " + userLine(r); }
         }
     }

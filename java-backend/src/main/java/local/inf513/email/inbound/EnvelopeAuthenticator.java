@@ -80,7 +80,9 @@ public final class EnvelopeAuthenticator {
         }
 
         try (PreparedStatement select = connection.prepareStatement("""
-                SELECT id, role, is_active FROM users WHERE email = ? FOR UPDATE
+                SELECT u.id, r.name AS role, u.is_active
+                FROM users u JOIN roles r ON r.id = u.role_id
+                WHERE u.email = ? FOR UPDATE OF u
                 """)) {
             select.setString(1, envelope.from());
             try (ResultSet user = select.executeQuery()) {
